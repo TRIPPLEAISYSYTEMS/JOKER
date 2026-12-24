@@ -51,6 +51,9 @@ class JokerHidService : Service() {
     private val paused = AtomicBoolean(false)
     private var lastStatusMessage = "Initializing Bluetooth HID..."
     private val recentLogs = ArrayDeque<String>()
+    private var lastSendFailLogMs = 0L
+    @Volatile private var capsLockOn = false
+    @Volatile private var capsLockKnown = false
 
     inner class LocalBinder : Binder() {
         fun getService(): JokerHidService = this@JokerHidService
@@ -60,6 +63,7 @@ class JokerHidService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ErrorLogger.ensureChannel(this)
         startForegroundWithNotification("Ready — running on phone")
         acquireWakeLock()
         initBluetoothHid(forceReregister = false)
@@ -106,6 +110,10 @@ class JokerHidService : Service() {
     fun isConnected(): Boolean = connectedHost != null && hidDevice != null
 
     fun isHidRegistered(): Boolean = hidRegistered
+
+    fun isCapsLockOn(): Boolean = capsLockOn
+
+    fun isCapsLockKnown(): Boolean = capsLockKnown
 
     fun connectedAddress(): String? = connectedHost?.address
 
@@ -191,7 +199,14 @@ class JokerHidService : Service() {
                     .thenByDescending { it.isComputer }
                     .thenBy { it.name.lowercase() }
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            ErrorLogger.report(
+                this,
+                "BT_LIST",
+                "Could not read paired devices",
+                t.message ?: "Bluetooth permission denied or system error.",
+                "Grant Nearby devices / Bluetooth permission in Android Settings."
+            )
             emptyList()
         }
     }
@@ -203,10 +218,24 @@ class JokerHidService : Service() {
     fun connectToDevice(address: String): Boolean {
         val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter ?: run {
             notifyStatus("Bluetooth adapter not available", false)
+            ErrorLogger.report(
+                this,
+                "BT_ADAPTER",
+                "Bluetooth unavailable",
+                "This device returned a null Bluetooth adapter.",
+                "Verify Bluetooth hardware is enabled and restart the app."
+            )
             return false
         }
         if (!adapter.isEnabled) {
             notifyStatus("Turn on Bluetooth on your phone first", false)
+            ErrorLogger.report(
+                this,
+                "BT_OFF",
+                "Bluetooth is turned off",
+                "Cannot connect to your PC while phone Bluetooth is disabled.",
+                "Turn on Bluetooth from Quick Settings and tap Connect again."
+            )
             return false
         }
 
@@ -214,6 +243,13 @@ class JokerHidService : Service() {
             ?: run {
                 notifyStatus("Device not in paired list — tap Refresh or Pair New", false)
                 logEvent("Target $address not found in bondedDevices")
+                ErrorLogger.report(
+                    this,
+                    "BT_PAIRING",
+                    "Selected PC not paired",
+                    "Device ($address) was not found in Android's paired devices list.",
+                    "Open Settings -> Bluetooth, tap Refresh, or pair the PC again."
+                )
                 return false
             }
 
@@ -265,14 +301,29 @@ class JokerHidService : Service() {
                     "Could not start HID link. Forget/Remove this PC on BOTH phone & PC, keep Joker BT open, then tap Pair New and re-pair.",
                     false
                 )
+                ErrorLogger.report(
+                    this,
+                    "BT_CONNECT",
+                    "PC rejected HID connection",
+                    "hid.connect() returned false for ${target.name ?: target.address}. The saved pairing likely lacks the Mouse & Keyboard (HID 0x1124) service record.",
+                    "Forget/Remove this PC on BOTH phone & Windows, keep Joker open until HID is ready, tap Pair New, and re-pair."
+                )
             } else {
                 logEvent("hid.connect() accepted — waiting for PC handshake...")
             }
             started
         } catch (t: Throwable) {
             connectingAddress = null
-            logEvent("connect() error: ${t.message ?: t.javaClass.simpleName}")
-            notifyStatus("Bluetooth connect error: ${t.message ?: "unknown"}", false)
+            val reason = t.message ?: t.javaClass.simpleName
+            logEvent("connect() error: $reason")
+            notifyStatus("Bluetooth connect error: $reason", false)
+            ErrorLogger.report(
+                this,
+                "BT_CONNECT",
+                "Bluetooth connect exception",
+                reason,
+                "Check Nearby devices permission, tap Reset HID Profile, and retry."
+            )
             false
         }
     }
@@ -295,6 +346,14 @@ class JokerHidService : Service() {
         val adapter: BluetoothAdapter? = btManager.adapter
         if (adapter == null || !adapter.isEnabled) {
             notifyStatus("Enable Bluetooth on your phone first", false)
+            ErrorLogger.report(
+                this,
+                "BT_OFF",
+                "Bluetooth is off",
+                "HID service could not start because the Bluetooth adapter is unavailable or turned off.",
+                "Enable Bluetooth on your phone, then reopen Joker BT.",
+                dedupWindowMs = 15000L
+            )
             return
         }
 
@@ -323,12 +382,26 @@ class JokerHidService : Service() {
                 connectingAddress = null
                 logEvent("HID_DEVICE system service disconnected")
                 notifyStatus("Bluetooth HID service disconnected", false)
+                ErrorLogger.report(
+                    this@JokerHidService,
+                    "BT_PROFILE",
+                    "HID service disconnected",
+                    "Android closed or restarted the system Bluetooth HID_DEVICE service.",
+                    "Tap Reset HID Profile in Settings -> Bluetooth, or toggle Bluetooth off/on."
+                )
             }
         }, BluetoothProfile.HID_DEVICE)
 
         if (!ok) {
             logEvent("Device rejected HID_DEVICE profile (may be unsupported on this phone)")
             notifyStatus("This phone does not support Bluetooth HID Device profile.", false)
+            ErrorLogger.report(
+                this,
+                "BT_PROFILE",
+                "HID profile unsupported",
+                "Android refused getProfileProxy(HID_DEVICE). Some phone ROMs disable Bluetooth HID keyboard/mouse emulation.",
+                "Check Android version (9+ required) and Nearby devices permission, or test on another phone."
+            )
         }
     }
 
@@ -383,6 +456,13 @@ class JokerHidService : Service() {
                     connectingAddress = null
                     logEvent("SDP registration returned FALSE (another HID app may be active)")
                     notifyStatus("HID profile failed to register — tap Reset HID", false)
+                    ErrorLogger.report(
+                        this@JokerHidService,
+                        "BT_SDP",
+                        "HID registration failed",
+                        "Android reported onAppStatusChanged(registered = false). Another Bluetooth keyboard/remote app may hold the HID slot.",
+                        "Close other Bluetooth remote apps and tap Reset HID Profile in Settings."
+                    )
                 }
             }
 
@@ -421,6 +501,13 @@ class JokerHidService : Service() {
                                 "$label refused HID link. Remove/Forget pairing on BOTH PC & phone, keep Joker BT open, then Pair New and re-pair.",
                                 false
                             )
+                            ErrorLogger.report(
+                                this@JokerHidService,
+                                "BT_HANDSHAKE",
+                                "Pairing handshake refused",
+                                "$label disconnected right after STATE_CONNECTING. Usually caused by pairing the PC before Joker BT registered its HID Mouse/Keyboard service.",
+                                "Forget/Remove $label on BOTH phone & Windows, keep Joker open, tap Pair New, and re-pair."
+                            )
                         } else {
                             logEvent("STATE_DISCONNECTED -> $label")
                             notifyStatus("Disconnected — select a paired device to connect", false)
@@ -448,6 +535,16 @@ class JokerHidService : Service() {
 
             override fun onSetReport(device: BluetoothDevice?, type: Byte, id: Byte, data: ByteArray?) {
                 if (device == null) return
+                // Windows sends keyboard LED bitmask in OUTPUT report: bit 0=NumLock, bit 1=CapsLock, bit 2=ScrollLock
+                if (type == BluetoothHidDevice.REPORT_TYPE_OUTPUT && data != null && data.isNotEmpty()) {
+                    val leds = data[0].toInt()
+                    val caps = (leds and 0x02) != 0
+                    if (!capsLockKnown || caps != capsLockOn) {
+                        capsLockOn = caps
+                        capsLockKnown = true
+                        logEvent("PC keyboard LED update: Caps Lock is ${if (caps) "ON" else "OFF"}")
+                    }
+                }
                 hid.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
             }
 
@@ -458,11 +555,19 @@ class JokerHidService : Service() {
             }
 
             override fun onVirtualCableUnplug(device: BluetoothDevice?) {
+                val label = device?.name ?: device?.address ?: "PC"
                 logEvent("PC sent VIRTUAL_CABLE_UNPLUG — re-pair needed")
                 if (connectedHost?.address == device?.address) {
                     connectedHost = null
                 }
                 notifyStatus("PC removed virtual HID cable — Forget & re-pair while Joker BT is open", false)
+                ErrorLogger.report(
+                    this@JokerHidService,
+                    "BT_UNPLUG",
+                    "PC unplugged virtual HID",
+                    "$label sent VIRTUAL_CABLE_UNPLUG and revoked the mouse/keyboard link.",
+                    "Remove the phone from Windows Bluetooth settings and re-pair while Joker BT is open."
+                )
             }
         }
 
@@ -474,11 +579,26 @@ class JokerHidService : Service() {
                 if (!fallback) {
                     logEvent("Fallback registerApp() also returned false")
                     notifyStatus("Could not register Bluetooth HID profile", false)
+                    ErrorLogger.report(
+                        this,
+                        "BT_SDP",
+                        "registerApp() rejected",
+                        "Both QoS and fallback registerApp() calls returned false. Bluetooth HID slot may be busy or restricted by phone firmware.",
+                        "Close other HID remote apps, toggle Bluetooth off/on, and tap Reset HID Profile."
+                    )
                 }
             }
         } catch (t: Throwable) {
-            logEvent("registerApp() exception: ${t.message ?: t.javaClass.simpleName}")
-            notifyStatus("HID registration error: ${t.message ?: "unknown"}", false)
+            val reason = t.message ?: t.javaClass.simpleName
+            logEvent("registerApp() exception: $reason")
+            notifyStatus("HID registration error: $reason", false)
+            ErrorLogger.report(
+                this,
+                "BT_SDP",
+                "HID registration crashed",
+                reason,
+                "Grant Nearby devices permission, restart Bluetooth, and tap Reset HID Profile."
+            )
         }
     }
 
@@ -491,7 +611,29 @@ class JokerHidService : Service() {
             dy.coerceIn(-127, 127).toByte(),
             wheel.coerceIn(-127, 127).toByte()
         )
-        device.sendReport(host, HidDescriptors.REPORT_ID_MOUSE, report)
+        val ok = try {
+            device.sendReport(host, HidDescriptors.REPORT_ID_MOUSE, report)
+        } catch (t: Throwable) {
+            reportSendFailure("mouse", t.message ?: t.javaClass.simpleName)
+            false
+        }
+        if (!ok) {
+            reportSendFailure("mouse", "PC did not accept HID mouse report")
+        }
+    }
+
+    private fun reportSendFailure(kind: String, detail: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastSendFailLogMs < 15000L) return
+        lastSendFailLogMs = now
+        logEvent("HID $kind report failed: $detail")
+        ErrorLogger.report(
+            this,
+            "HID_SEND",
+            "Failed sending $kind input",
+            detail,
+            "PC may have gone to sleep or dropped the Bluetooth link. Reconnect in Settings -> Bluetooth."
+        )
     }
 
     fun isPaused(): Boolean = paused.get()
@@ -625,77 +767,180 @@ class JokerHidService : Service() {
         }
     }
 
+    /**
+     * Releases all keys cleanly (retries once if BT drops a packet) to prevent stuck repeating keys like "CCCC".
+     */
+    private fun sendReleaseReliable(host: BluetoothDevice, device: BluetoothHidDevice) {
+        val up = ByteArray(8)
+        var released = try {
+            device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, up)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!released) {
+            Thread.sleep(14L)
+            released = try {
+                device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, up)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (!released) {
+            reportSendFailure("keyboard", "Key-release report failed — key may briefly repeat")
+        }
+    }
+
+    /**
+     * Ensures Windows Caps Lock is OFF before typing mixed-case commands or Excel text.
+     * Prevents "Get-ComputerInfo" from turning into "gET-cOMPUTERiNFO".
+     */
+    suspend fun ensureCapsLockOff(forceCheck: Boolean = false) {
+        val host = connectedHost ?: return
+        val device = hidDevice ?: return
+        if (capsLockOn || (forceCheck && !capsLockKnown && capsLockOn)) {
+            logEvent("Turning Windows Caps Lock OFF before typing...")
+            sendKeySuspend(HidDescriptors.KEY_CAPS_LOCK, 0)
+            capsLockOn = false
+            delay(140L)
+            sendReleaseReliable(host, device)
+            delay(80L)
+        }
+    }
+
     fun sendKey(keyCode: Byte, modifiers: Byte = 0) {
         val host = connectedHost ?: return
         val device = hidDevice ?: return
         val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
-        val up = ByteArray(8)
-        device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
-        Thread.sleep(Random.nextLong(18, 42))
-        device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, up)
+        try {
+            val ok = device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
+            if (!ok) reportSendFailure("keyboard", "PC did not accept HID keystroke")
+            Thread.sleep(Random.nextLong(26, 48))
+            sendReleaseReliable(host, device)
+            // Post-release gap stops Shift bleed & stuck auto-repeat over BT
+            Thread.sleep(if (modifiers != 0.toByte()) 36L else 22L)
+        } catch (t: Throwable) {
+            reportSendFailure("keyboard", t.message ?: t.javaClass.simpleName)
+        }
     }
 
     suspend fun sendKeySuspend(keyCode: Byte, modifiers: Byte = 0) {
         val host = connectedHost ?: return
         val device = hidDevice ?: return
         val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
-        val up = ByteArray(8)
-        device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
-        delay(Random.nextLong(22, 52))
-        device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, up)
+        try {
+            val ok = device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
+            if (!ok) reportSendFailure("keyboard", "PC did not accept HID keystroke")
+            delay(Random.nextLong(28, 52))
+            sendReleaseReliable(host, device)
+            // Extra gap after Shift chords prevents Windows from inverting the next character's case
+            delay(if (modifiers != 0.toByte()) 42L else 26L)
+        } catch (t: Throwable) {
+            reportSendFailure("keyboard", t.message ?: t.javaClass.simpleName)
+        }
     }
 
     /**
      * Burst typing directly from the phone over Bluetooth HID:
-     * tight 80–160ms keystroke bursts scaled by WPM, longer pauses between words/sentences/thoughts,
-     * and realistic QWERTY neighboring-key typos with 300–600ms hesitation before Backspace.
+     * - Automatically turns Windows Caps Lock OFF when detected via HID LED report.
+     * - Reliably releases every key (no stuck repeating keys like "CCCC").
+     * - When simulateTypos=true (prose mode), corrects every typo cleanly with verified Backspace
+     *   before typing the intended letter. Pass simulateTypos=false for exact commands/formulas.
      */
     suspend fun typeTextHuman(
         text: String,
         wpm: Int = 48,
         simulateTypos: Boolean = true,
+        exactMode: Boolean = false,
         onCharTyped: ((Int) -> Unit)? = null
     ) {
+        ensureCapsLockOff()
         val safeWpm = wpm.coerceIn(18, 120)
         val baseMs = 60000L / (safeWpm * 5)
+        val allowTypos = simulateTypos && !exactMode
         var typed = 0
         var burstCount = 0
+        var prevCode: Byte = 0
         for (ch in text) {
             waitIfPaused()
+            val map = HidDescriptors.mapChar(ch) ?: continue
             val lower = ch.lowercaseChar()
             val neighbor = HidDescriptors.NEIGHBOR_KEYS[lower]
-            if (simulateTypos && neighbor != null && Random.nextInt(100) < 7) {
+            // Only inject typos on simple lowercase letters inside prose (never commands/symbols/caps)
+            if (allowTypos && !map.shift && ch in 'a'..'z' && neighbor != null && Random.nextInt(100) < 5) {
                 HidDescriptors.mapChar(neighbor)?.let { bad ->
-                    sendKeySuspend(bad.code, if (bad.shift) HidDescriptors.MOD_LEFT_SHIFT else 0)
-                    // Human notices mistake ~300–600 ms later
-                    delay(Random.nextLong(300, 600))
+                    sendKeySuspend(bad.code, 0)
+                    // Notice the mistake ~280–480ms later, then ALWAYS backspace cleanly first
+                    delay(Random.nextLong(280, 480))
                     waitIfPaused()
-                    sendKeySuspend(HidDescriptors.KEY_BACKSPACE)
-                    delay(Random.nextLong(120, 260))
+                    sendKeySuspend(HidDescriptors.KEY_BACKSPACE, 0)
+                    delay(Random.nextLong(140, 240))
                 }
             }
-            val map = HidDescriptors.mapChar(ch) ?: continue
+            // Extra settle delay before repeating the same key or switching Shift state
+            if (map.code == prevCode) {
+                delay(32L)
+            }
             val mod = if (map.shift) HidDescriptors.MOD_LEFT_SHIFT else 0
             sendKeySuspend(map.code, mod)
+            prevCode = map.code
             typed++
             burstCount++
             onCharTyped?.invoke(typed)
 
             // Tight burst pacing inside words, longer pauses after words/sentences/thoughts
-            var d = Random.nextLong(max(40L, (baseMs * 0.55).toLong()), max(90L, (baseMs * 1.15).toLong()))
+            var d = Random.nextLong(max(45L, (baseMs * 0.58).toLong()), max(95L, (baseMs * 1.15).toLong()))
             when (ch) {
                 ' ' -> {
-                    d += Random.nextLong(80, 240)
+                    d += Random.nextLong(70, 210)
                     burstCount = 0
                 }
-                ',', ';', ':', '=' -> d += Random.nextLong(140, 340)
-                '.', '!', '?' -> d += Random.nextLong(320, 680)
-                else -> if (burstCount >= Random.nextInt(6, 12) && Random.nextInt(100) < 12) {
-                    d += Random.nextLong(350, 820) // brief thinking pause
+                ',', ';', ':', '=' -> d += Random.nextLong(120, 290)
+                '.', '!', '?' -> d += Random.nextLong(260, 560)
+                else -> if (burstCount >= Random.nextInt(6, 12) && Random.nextInt(100) < 10) {
+                    d += Random.nextLong(280, 650)
                     burstCount = 0
                 }
             }
             delay(d)
+        }
+    }
+
+    /**
+     * Runs a real Bluetooth mouse movement / scroll / click pattern from the 1,000+ Catalog.
+     */
+    suspend fun runMousePattern(patternCode: String) {
+        when (patternCode) {
+            "PATTERN:FIGURE8" -> {
+                moveMouseSmooth(90, -45, 18)
+                moveMouseSmooth(90, 45, 18)
+                moveMouseSmooth(-90, 45, 18)
+                moveMouseSmooth(-90, -45, 18)
+            }
+            "PATTERN:DIAMOND" -> {
+                moveMouseSmooth(85, -85, 16)
+                moveMouseSmooth(85, 85, 16)
+                moveMouseSmooth(-85, 85, 16)
+                moveMouseSmooth(-85, -85, 16)
+            }
+            "PATTERN:READING_SWEEP" -> {
+                moveMouseSmooth(140, 0, 20)
+                scrollBurstHuman(3, 6, null)
+                moveMouseSmooth(-140, 12, 20)
+            }
+            "PATTERN:SCROLL_BURST_DOWN" -> scrollBurstHuman(2, 5, null)
+            "PATTERN:SCROLL_BURST_UP" -> {
+                repeat(4) { sendMouseReport(0, 0, 0, 2); delay(140L) }
+            }
+            "PATTERN:MICRO_DRIFT" -> {
+                moveMouseSmooth(Random.nextInt(-30, 31), Random.nextInt(-22, 23), 16)
+            }
+            "PATTERN:DOUBLE_CLICK" -> clickMouse(1, true)
+            "PATTERN:LEFT_CLICK" -> clickMouse(1, false)
+            "PATTERN:RIGHT_CLICK" -> clickMouse(2, false)
+            "PATTERN:REST_15S" -> delay(15000L)
+            else -> {
+                moveMouseSmooth(Random.nextInt(-120, 121), Random.nextInt(-80, 81), 22)
+            }
         }
     }
 
@@ -709,57 +954,72 @@ class JokerHidService : Service() {
         wpm: Int,
         simulateTypos: Boolean,
         countdownSec: Int,
+        exactMode: Boolean = false,
+        skipComments: Boolean = false,
         onProgress: (String) -> Unit
     ) {
         paused.set(false)
         val safeCountdown = countdownSec.coerceIn(1, 30)
         for (sec in safeCountdown downTo 1) {
             waitIfPaused()
-            onProgress("Click cell A1 in Excel on your laptop — starting in ${sec}s...")
+            val targetHint = if (columnMode) "Focus target window (Terminal / Excel)" else "Click cell A1 in Excel"
+            onProgress("$targetHint — starting in ${sec}s...")
             delay(1000L)
         }
+        ensureCapsLockOff()
 
-        val totalChars = FileReplayEngine.countChars(rows).coerceAtLeast(1)
+        val filteredRows = if (skipComments) {
+            rows.filter { r ->
+                val t = r.joinToString(" ").trim()
+                t.isNotEmpty() && !t.startsWith("#") && !t.startsWith("REM ", ignoreCase = true)
+            }
+        } else {
+            rows
+        }
+
+        val totalChars = FileReplayEngine.countChars(filteredRows).coerceAtLeast(1)
         var charsSoFar = 0
 
-        for ((rIdx, row) in rows.withIndex()) {
+        for ((rIdx, row) in filteredRows.withIndex()) {
             waitIfPaused()
             if (columnMode) {
                 val line = row.joinToString(" | ")
                 val preview = line.take(36)
-                onProgress("Row ${rIdx + 1}/${rows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                onProgress("Line ${rIdx + 1}/${filteredRows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
                 if (line.isNotEmpty()) {
-                    typeTextHuman(line, wpm, simulateTypos) {
+                    val isFormula = line.trimStart().startsWith("=")
+                    typeTextHuman(line, wpm, simulateTypos, exactMode = exactMode || isFormula) {
                         charsSoFar++
                         if (charsSoFar % 6 == 0 || charsSoFar == totalChars) {
-                            onProgress("Row ${rIdx + 1}/${rows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                            onProgress("Line ${rIdx + 1}/${filteredRows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
                         }
                     }
                 }
                 sendKeySuspend(HidDescriptors.KEY_ENTER)
-                delay(Random.nextLong(160, 360))
+                delay(Random.nextLong(180, 380))
             } else {
                 for ((cIdx, cellText) in row.withIndex()) {
                     val preview = cellText.take(30)
-                    onProgress("Row ${rIdx + 1}/${rows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                    onProgress("Row ${rIdx + 1}/${filteredRows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
                     if (cellText.isNotEmpty()) {
-                        typeTextHuman(cellText, wpm, simulateTypos) {
+                        val isFormula = cellText.trimStart().startsWith("=")
+                        typeTextHuman(cellText, wpm, simulateTypos, exactMode = exactMode || isFormula) {
                             charsSoFar++
                             if (charsSoFar % 6 == 0 || charsSoFar == totalChars) {
-                                onProgress("Row ${rIdx + 1}/${rows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                                onProgress("Row ${rIdx + 1}/${filteredRows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
                             }
                         }
                     }
                     if (cIdx < row.lastIndex) {
                         sendKeySuspend(HidDescriptors.KEY_TAB)
-                        delay(Random.nextLong(115, 280))
+                        delay(Random.nextLong(125, 290))
                     }
                 }
                 sendKeySuspend(HidDescriptors.KEY_ENTER)
-                delay(Random.nextLong(180, 400))
+                delay(Random.nextLong(190, 420))
             }
         }
-        onProgress("Done! Typed all ${rows.size} row(s) directly from your phone.")
+        onProgress("Done! Typed all ${filteredRows.size} line(s) cleanly from your phone.")
     }
 
     private fun notifyStatus(message: String, connected: Boolean) {
@@ -801,9 +1061,20 @@ class JokerHidService : Service() {
     }
 
     private fun acquireWakeLock() {
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Joker::HidWakeLock").apply {
-            acquire(6 * 60 * 60 * 1000L) // Keep alive up to 6 hours unattended
+        try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Joker::HidWakeLock").apply {
+                acquire(6 * 60 * 60 * 1000L) // Keep alive up to 6 hours unattended
+            }
+        } catch (t: Throwable) {
+            ErrorLogger.report(
+                this,
+                "POWER",
+                "Wake lock unavailable",
+                t.message ?: "Could not acquire CPU wake lock.",
+                "Disable battery optimization for Joker BT in Android Settings.",
+                notifyUser = false
+            )
         }
     }
 

@@ -159,10 +159,15 @@ class MainActivity : AppCompatActivity() {
     private var lastReplayStatus: String = "Ready — place cursor on A1 in Excel during countdown."
 
     // Scripts state
+    private var scriptsSubTab: String = "catalog" // "catalog" | "templates"
+    private var catalogCategory: String = "all"
+    private var catalogQuery: String = ""
+    private var catalogLimit: Int = 25
+    private var wrapPsForCmd: Boolean = false
     private var scriptCategoryFilter: String = "all"
     private var selectedScriptId: String = "excel-live-edit"
     private val scriptVarOverrides: MutableMap<String, MutableMap<String, String>> = HashMap()
-    private var lastScriptStatus: String = "Choose a script to type over Bluetooth or share."
+    private var lastScriptStatus: String = "Choose any command, formula, mouse move, or test."
 
     // Remote state
     private var dragLocked: Boolean = false
@@ -189,6 +194,7 @@ class MainActivity : AppCompatActivity() {
     private var deviceListContainer: LinearLayout? = null
     private var selectedTargetView: TextView? = null
     private var btSectionAnchor: View? = null
+    private var errorLogView: TextView? = null
     private var contentContainer: LinearLayout? = null
     private var navGlyphs: MutableMap<AppTab, TextView> = HashMap()
     private var navLabels: MutableMap<AppTab, TextView> = HashMap()
@@ -199,7 +205,28 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { results ->
+        val deniedBt = results.entries.filter {
+            it.key.startsWith("android.permission.BLUETOOTH_") && !it.value
+        }.map { it.key.substringAfterLast('.') }
+        if (deniedBt.isNotEmpty()) {
+            ErrorLogger.report(
+                this,
+                "PERMISSION",
+                "Bluetooth permission denied",
+                "Missing permission(s): ${deniedBt.joinToString(", ")}. Paired PCs and HID cannot connect.",
+                "Open Android App Info -> Permissions -> Nearby devices -> Allow."
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            results[Manifest.permission.POST_NOTIFICATIONS] == false
+        ) {
+            Toast.makeText(
+                this,
+                "Enable Notifications to see BT error alerts in Notification Center",
+                Toast.LENGTH_LONG
+            ).show()
+        }
         startAndBindHidService()
         refreshPairedDevicesUi()
     }
@@ -243,10 +270,29 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ErrorLogger.ensureChannel(this)
+        ErrorLogger.setListener { entries ->
+            runOnUiThread {
+                errorLogView?.text = ErrorLogger.formatExport(entries)
+            }
+        }
+        if (intent?.getStringExtra("open_tab") == "settings") {
+            activeTab = AppTab.SETTINGS
+            scrollToBtOnSettings = true
+        }
         loadPreferences()
         applyScreenWakeLock()
         rebuildShell()
         requestBluetoothPermissions()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getStringExtra("open_tab") == "settings") {
+            activeTab = AppTab.SETTINGS
+            scrollToBtOnSettings = true
+            renderActiveTab()
+        }
     }
 
     private fun loadPreferences() {
@@ -333,6 +379,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        ErrorLogger.setListener(null)
         workflowJob?.cancel()
         timerJob?.cancel()
         scope.cancel()
@@ -589,18 +636,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestBluetoothPermissions() {
+        val requested = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val needed = arrayOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_SCAN
-            ).filter {
-                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-            }
-            if (needed.isNotEmpty()) {
-                permissionLauncher.launch(needed.toTypedArray())
-                return
-            }
+            requested.add(Manifest.permission.BLUETOOTH_CONNECT)
+            requested.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            requested.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requested.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val needed = requested.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
+            return
         }
         startAndBindHidService()
     }
@@ -800,6 +850,7 @@ class MainActivity : AppCompatActivity() {
         deviceListContainer = null
         selectedTargetView = null
         btSectionAnchor = null
+        errorLogView = null
 
         for (tab in AppTab.entries) {
             val active = tab == activeTab
@@ -1051,6 +1102,13 @@ class MainActivity : AppCompatActivity() {
         if (!svc.isConnected()) {
             lastSimStatus = "Connect your PC in Settings -> Bluetooth first."
             simStatusView?.text = lastSimStatus
+            ErrorLogger.report(
+                this,
+                "BT_DISCONNECTED",
+                "Cannot start workflow",
+                "No PC is currently connected over Bluetooth HID.",
+                "Open Settings -> Bluetooth, pick your paired laptop, and tap Connect."
+            )
             return
         }
         val wf = activeWorkflow()
@@ -1073,10 +1131,22 @@ class MainActivity : AppCompatActivity() {
             simStatusView?.text = lastSimStatus
             pauseBtnRef?.text = "Pause"
             workflowJob = scope.launch(Dispatchers.IO) {
-                HumanWorkflows.runSimulator(svc, cfg) { step ->
-                    runOnUiThread {
-                        lastSimStatus = step
-                        simStatusView?.text = step
+                try {
+                    HumanWorkflows.runSimulator(svc, cfg) { step ->
+                        runOnUiThread {
+                            lastSimStatus = step
+                            simStatusView?.text = step
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (t !is kotlinx.coroutines.CancellationException) {
+                        ErrorLogger.report(
+                            this@MainActivity,
+                            "WORKFLOW",
+                            "Workflow stopped by error",
+                            t.message ?: t.javaClass.simpleName,
+                            "Check Bluetooth connection and retry."
+                        )
                     }
                 }
             }
@@ -1220,8 +1290,17 @@ class MainActivity : AppCompatActivity() {
                 replayProgressPct = 0
                 replayProgressBar?.progress = 0
                 workflowJob?.cancel()
+                val isScriptFile = file.sourceType == "script"
                 workflowJob = scope.launch(Dispatchers.IO) {
-                    svc.replayRowsToLaptop(rows, replayColumnMode, typingWpm, simulateTypos, replayCountdownSec) { msg ->
+                    svc.replayRowsToLaptop(
+                        rows,
+                        replayColumnMode,
+                        typingWpm,
+                        simulateTypos,
+                        replayCountdownSec,
+                        exactMode = isScriptFile,
+                        skipComments = isScriptFile
+                    ) { msg ->
                         runOnUiThread {
                             lastReplayStatus = msg
                             replayStatusView?.text = msg
@@ -1250,10 +1329,374 @@ class MainActivity : AppCompatActivity() {
         parent.addView(card, cardMargin())
     }
 
-    // ============================== 3. SCRIPTS ==============================
+    // ============================== 3. SCRIPTS & 1,000-OPTION LIBRARY ==============================
     private fun buildScriptsTab(parent: LinearLayout, p: Palette) {
-        parent.addView(sectionHeader("Scripts", "Built-in and custom Excel, PowerShell, and CMD helpers.", p.warn, p))
+        parent.addView(
+            sectionHeader(
+                "Scripts & Library",
+                "1,000 clean Excel, CMD, PowerShell, Mouse & Test actions + editable templates.",
+                p.warn,
+                p
+            )
+        )
 
+        // Sub-view switcher: 1,000 Library vs Templates
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val isCatalog = scriptsSubTab == "catalog"
+        modeRow.addView(
+            makeBtn(
+                "1,000 Library",
+                if (isCatalog) p.accent else p.card,
+                if (isCatalog) Color.WHITE else p.text,
+                if (isCatalog) p.accent else p.border,
+                22f
+            ) {
+                if (scriptsSubTab != "catalog") {
+                    scriptsSubTab = "catalog"
+                    renderActiveTab()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(8) }
+        )
+        modeRow.addView(
+            makeBtn(
+                "Templates & Custom",
+                if (!isCatalog) p.accent else p.card,
+                if (!isCatalog) Color.WHITE else p.text,
+                if (!isCatalog) p.accent else p.border,
+                22f
+            ) {
+                if (scriptsSubTab != "templates") {
+                    scriptsSubTab = "templates"
+                    renderActiveTab()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        parent.addView(modeRow, cardMargin(12))
+
+        if (isCatalog) {
+            buildCatalogSection(parent, p)
+        } else {
+            buildScriptTemplatesSection(parent, p)
+        }
+    }
+
+    private fun buildCatalogSection(parent: LinearLayout, p: Palette) {
+        val guardCard = makeCard(p)
+        val capsOn = hidService?.isCapsLockOn() == true
+        val capsKnown = hidService?.isCapsLockKnown() == true
+        val capsLabel = when {
+            capsOn -> "Caps Lock: ON (Fix)"
+            capsKnown -> "Caps Lock: OFF"
+            else -> "Caps Lock: Auto-Off"
+        }
+        val guardRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val guardText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        guardText.addView(TextView(this).apply {
+            text = "Clean Exact Typing Active"
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+        guardText.addView(TextView(this).apply {
+            text = "0 typos on commands/formulas · auto key-up retry · # comments skipped"
+            textSize = 11f
+            setTextColor(p.muted)
+        })
+        guardRow.addView(guardText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        guardRow.addView(
+            makeBtn(
+                capsLabel,
+                if (capsOn) p.warn else p.surface,
+                if (capsOn) Color.parseColor("#0F172A") else p.text,
+                if (capsOn) p.warn else p.border,
+                18f
+            ) {
+                val svc = hidService
+                if (svc == null || !svc.isConnected()) {
+                    Toast.makeText(this, "Connect your PC first", Toast.LENGTH_SHORT).show()
+                    return@makeBtn
+                }
+                scope.launch(Dispatchers.IO) {
+                    if (svc.isCapsLockOn()) {
+                        svc.ensureCapsLockOff(forceCheck = true)
+                    } else {
+                        svc.sendKeySuspend(HidDescriptors.KEY_CAPS_LOCK, 0)
+                    }
+                    delay(120L)
+                    runOnUiThread { renderActiveTab() }
+                }
+            }.apply {
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                textSize = 11f
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            }
+        )
+        guardCard.addView(guardRow)
+
+        val statusTv = TextView(this).apply {
+            text = lastScriptStatus
+            textSize = 11f
+            setTextColor(p.accentText)
+            setPadding(0, dp(8), 0, 0)
+        }
+        scriptStatusView = statusTv
+        guardCard.addView(statusTv)
+        parent.addView(guardCard, cardMargin(12))
+
+        val filterCard = makeCard(p)
+        val catScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val catRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val categories = listOf(
+            "all" to "All (${CatalogLibrary.countByCategory("all")})",
+            "excel" to "Excel (${CatalogLibrary.countByCategory("excel")})",
+            "cmd" to "CMD (${CatalogLibrary.countByCategory("cmd")})",
+            "powershell" to "PS (${CatalogLibrary.countByCategory("powershell")})",
+            "mouse" to "Mouse (${CatalogLibrary.countByCategory("mouse")})",
+            "tests" to "Tests (${CatalogLibrary.countByCategory("tests")})"
+        )
+        for ((key, label) in categories) {
+            val active = catalogCategory == key
+            catRow.addView(
+                makeBtn(
+                    label,
+                    if (active) p.accent else p.surface,
+                    if (active) Color.WHITE else p.text,
+                    if (active) p.accent else p.border,
+                    20f
+                ) {
+                    catalogCategory = key
+                    catalogLimit = 25
+                    renderActiveTab()
+                }.apply {
+                    minHeight = dp(38)
+                    minimumHeight = dp(38)
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(6)
+                }
+            )
+        }
+        catScroll.addView(catRow)
+        filterCard.addView(catScroll)
+
+        val searchBox = EditText(this).apply {
+            hint = "Search 1,000 formulas, CMD, PS, mouse, tests..."
+            setText(catalogQuery)
+            setHintTextColor(p.muted)
+            setTextColor(p.text)
+            textSize = 13f
+            isSingleLine = true
+            background = rounded(p.surface, p.border, 18f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        filterCard.addView(searchBox)
+
+        val wrapCheck = CheckBox(this).apply {
+            text = "Wrap PowerShell items for CMD (powershell -Command \"...\")"
+            textSize = 11.5f
+            isChecked = wrapPsForCmd
+            setTextColor(p.text)
+        }
+        filterCard.addView(wrapCheck, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+
+        val countTv = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(p.muted)
+            setPadding(dp(2), dp(6), 0, 0)
+        }
+        filterCard.addView(countTv)
+        parent.addView(filterCard, cardMargin(12))
+
+        val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        parent.addView(resultsBox)
+
+        fun rebuildResults() {
+            resultsBox.removeAllViews()
+            val allMatches = CatalogLibrary.filter(catalogCategory, catalogQuery, limit = 1000)
+            val shown = allMatches.take(catalogLimit)
+            countTv.text = "Showing ${shown.size} of ${allMatches.size} clean options"
+
+            if (shown.isEmpty()) {
+                val emptyCard = makeCard(p)
+                emptyCard.addView(TextView(this).apply {
+                    text = "No matches for \"$catalogQuery\". Try another keyword or switch category to All."
+                    textSize = 12.5f
+                    setTextColor(p.muted)
+                })
+                resultsBox.addView(emptyCard, cardMargin(10))
+                return
+            }
+
+            for (item in shown) {
+                val effectivePayload = if (wrapPsForCmd && item.category == "powershell") {
+                    CatalogLibrary.wrapPowerShellForCmd(item.payload)
+                } else {
+                    item.payload
+                }
+                val badgeColor = when (item.category) {
+                    "excel" -> Color.parseColor("#10B981")
+                    "cmd" -> Color.parseColor("#F59E0B")
+                    "powershell" -> Color.parseColor("#06B6D4")
+                    "mouse" -> Color.parseColor("#EC4899")
+                    else -> p.accent
+                }
+                val badgeLabel = when (item.category) {
+                    "excel" -> "EXCEL"
+                    "cmd" -> "CMD"
+                    "powershell" -> if (wrapPsForCmd) "PS→CMD" else "PS"
+                    "mouse" -> "MOUSE"
+                    else -> "TEST"
+                }
+
+                val card = makeCard(p)
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                topRow.addView(TextView(this).apply {
+                    text = item.title
+                    textSize = 13.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(p.text)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+                topRow.addView(TextView(this).apply {
+                    text = badgeLabel
+                    textSize = 10f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(badgeColor)
+                    background = rounded(withAlpha(badgeColor, 34), withAlpha(badgeColor, 120), 14f, 1)
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
+                })
+                card.addView(topRow)
+
+                card.addView(TextView(this).apply {
+                    text = effectivePayload
+                    textSize = 11f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(Color.parseColor("#E2E8F0"))
+                    background = rounded(p.codeBg, p.border, 16f)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+
+                card.addView(TextView(this).apply {
+                    text = item.note
+                    textSize = 11f
+                    setTextColor(p.muted)
+                    setPadding(0, dp(5), 0, dp(8))
+                })
+
+                val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                btnRow.addView(
+                    makeBtn(
+                        if (item.isMousePattern) "Run Pattern" else "Type (BT)",
+                        p.accent,
+                        Color.WHITE,
+                        Color.TRANSPARENT,
+                        18f
+                    ) {
+                        val svc = hidService
+                        if (svc == null || !svc.isConnected()) {
+                            lastScriptStatus = "Connect your PC in Settings -> Bluetooth first."
+                            scriptStatusView?.text = lastScriptStatus
+                            Toast.makeText(this, lastScriptStatus, Toast.LENGTH_SHORT).show()
+                            return@makeBtn
+                        }
+                        workflowJob?.cancel()
+                        lastScriptStatus = if (item.isMousePattern) {
+                            "Running mouse pattern: ${item.title}..."
+                        } else {
+                            "Typing cleanly (exact mode, 0 typos): ${item.title}..."
+                        }
+                        scriptStatusView?.text = lastScriptStatus
+                        workflowJob = scope.launch(Dispatchers.IO) {
+                            if (item.isMousePattern) {
+                                svc.runMousePattern(item.payload)
+                            } else {
+                                svc.ensureCapsLockOff()
+                                svc.typeTextHuman(
+                                    effectivePayload,
+                                    typingWpm,
+                                    simulateTypos = false,
+                                    exactMode = true
+                                )
+                                if (item.pressEnter) {
+                                    delay(90L)
+                                    svc.sendKeySuspend(HidDescriptors.KEY_ENTER)
+                                }
+                            }
+                            runOnUiThread {
+                                lastScriptStatus = "Done: ${item.title}"
+                                scriptStatusView?.text = lastScriptStatus
+                            }
+                        }
+                        startWorkflowTimer()
+                    }.apply {
+                        minHeight = dp(38)
+                        minimumHeight = dp(38)
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { marginEnd = dp(6) }
+                )
+                btnRow.addView(
+                    makeBtn("Copy", p.surface, p.text, p.border, 18f) {
+                        copyText(item.title, effectivePayload)
+                    }.apply {
+                        minHeight = dp(38)
+                        minimumHeight = dp(38)
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginEnd = dp(6) }
+                )
+                btnRow.addView(
+                    makeBtn("Share", p.surface, p.text, p.border, 18f) {
+                        shareText(item.title, effectivePayload)
+                    }.apply {
+                        minHeight = dp(38)
+                        minimumHeight = dp(38)
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+                )
+                card.addView(btnRow)
+                resultsBox.addView(card, cardMargin(10))
+            }
+
+            if (allMatches.size > shown.size) {
+                resultsBox.addView(
+                    makeBtn("Show 25 More (${allMatches.size - shown.size} remaining)", p.surface, p.text, p.border, 20f) {
+                        catalogLimit += 25
+                        rebuildResults()
+                    },
+                    cardMargin(12)
+                )
+            }
+        }
+
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                catalogQuery = s?.toString().orEmpty()
+                catalogLimit = 25
+                rebuildResults()
+            }
+        })
+        wrapCheck.setOnCheckedChangeListener { _, checked ->
+            wrapPsForCmd = checked
+            rebuildResults()
+        }
+
+        rebuildResults()
+    }
+
+    private fun buildScriptTemplatesSection(parent: LinearLayout, p: Palette) {
         val allScripts = ScriptLibrary.loadCustomScripts(this) + ScriptLibrary.BUILT_IN
         val filtered = if (scriptCategoryFilter == "all") allScripts else allScripts.filter { it.category == scriptCategoryFilter }
         val selected = allScripts.firstOrNull { it.id == selectedScriptId } ?: filtered.firstOrNull() ?: ScriptLibrary.BUILT_IN.first()
@@ -1330,6 +1773,18 @@ class MainActivity : AppCompatActivity() {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(p.text)
         })
+        val targetHintText = when (selected.language) {
+            "cmd" -> "Target: Command Prompt (cmd.exe) · # comments skipped"
+            "vba" -> "Target: Excel VBA Editor (Alt+F11)"
+            else -> "Target: PowerShell (NOT cmd.exe) · exact zero-typo typing"
+        }
+        detailCard.addView(TextView(this).apply {
+            text = targetHintText
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(if (selected.language == "cmd") p.ok else p.warn)
+            setPadding(0, dp(2), 0, dp(4))
+        })
 
         val overrides = scriptVarOverrides.getOrPut(selected.id) { HashMap() }
         val codeView = TextView(this).apply {
@@ -1388,7 +1843,15 @@ class MainActivity : AppCompatActivity() {
                 val lines = ScriptLibrary.resolveCode(selected, overrides).split("\n").map { listOf(it) }
                 workflowJob?.cancel()
                 workflowJob = scope.launch(Dispatchers.IO) {
-                    svc.replayRowsToLaptop(lines, columnMode = true, typingWpm, simulateTypos, countdownSec = 4) { msg ->
+                    svc.replayRowsToLaptop(
+                        lines,
+                        columnMode = true,
+                        typingWpm,
+                        simulateTypos = false,
+                        countdownSec = 4,
+                        exactMode = true,
+                        skipComments = true
+                    ) { msg ->
                         runOnUiThread {
                             lastScriptStatus = msg
                             scriptStatusView?.text = msg
@@ -1408,13 +1871,15 @@ class MainActivity : AppCompatActivity() {
                         scriptStatusView?.text = lastScriptStatus
                         return@makeBtn
                     }
-                    lastScriptStatus = "Typing quick command..."
+                    lastScriptStatus = "Typing quick command (exact mode)..."
                     scriptStatusView?.text = lastScriptStatus
                     scope.launch(Dispatchers.IO) {
-                        svc.typeTextHuman(selected.quickCommand, typingWpm, simulateTypos)
+                        svc.ensureCapsLockOff()
+                        svc.typeTextHuman(selected.quickCommand, typingWpm, simulateTypos = false, exactMode = true)
+                        delay(80L)
                         svc.sendKeySuspend(HidDescriptors.KEY_ENTER)
                         runOnUiThread {
-                            lastScriptStatus = "Command sent + Enter."
+                            lastScriptStatus = "Command sent cleanly + Enter."
                             scriptStatusView?.text = lastScriptStatus
                         }
                     }
@@ -1675,6 +2140,30 @@ class MainActivity : AppCompatActivity() {
             )
         }
         kbCard.addView(quickRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val capsOnRemote = hidService?.isCapsLockOn() == true
+        val capsKnownRemote = hidService?.isCapsLockKnown() == true
+        val capsBtnText = when {
+            capsOnRemote -> "Caps Lock is ON — Tap to Turn OFF"
+            capsKnownRemote -> "Caps Lock is OFF (Tap to Toggle)"
+            else -> "Toggle PC Caps Lock"
+        }
+        kbCard.addView(
+            makeBtn(
+                capsBtnText,
+                if (capsOnRemote) p.warn else p.surface,
+                if (capsOnRemote) Color.parseColor("#0F172A") else p.text,
+                if (capsOnRemote) p.warn else p.border,
+                18f
+            ) {
+                scope.launch(Dispatchers.IO) {
+                    hidService?.sendKeySuspend(HidDescriptors.KEY_CAPS_LOCK, 0)
+                    delay(120L)
+                    runOnUiThread { renderActiveTab() }
+                }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        )
         parent.addView(kbCard, cardMargin())
     }
 
@@ -2088,6 +2577,81 @@ class MainActivity : AppCompatActivity() {
         })
 
         parent.addView(btCard, cardMargin())
+
+        // --- E. Error Log & Notification Center Alerts ---
+        val errCard = makeCard(p)
+        val errHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        errHeader.addView(TextView(this).apply {
+            text = "Error Log & Alerts"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        errHeader.addView(makeBtn("Test Alert", p.danger, Color.WHITE, p.dangerBorder, 18f) {
+            ErrorLogger.report(
+                this,
+                "TEST",
+                "Notification Center check",
+                "Bluetooth error alerts are working on this phone.",
+                "If BT fails to pair or connect, the exact reason will pop up here.",
+                dedupWindowMs = 0L
+            )
+        }.apply {
+            minHeight = dp(36)
+            minimumHeight = dp(36)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        })
+        errCard.addView(errHeader)
+
+        errCard.addView(TextView(this).apply {
+            val notifOk = ErrorLogger.hasNotificationPermission(this@MainActivity)
+            text = if (notifOk) {
+                "Errors automatically post to your phone's Notification Center with the reason and fix."
+            } else {
+                "Notifications blocked! Enable Notifications for Joker BT in Android Settings to see popup error reasons."
+            }
+            textSize = 11.5f
+            setTextColor(if (notifOk) p.muted else p.warn)
+            setPadding(0, dp(6), 0, dp(8))
+        })
+
+        val errTv = TextView(this).apply {
+            text = ErrorLogger.formatExport(ErrorLogger.loadAll(this@MainActivity))
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = rounded(p.codeBg, p.border, 18f)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        errorLogView = errTv
+        errCard.addView(errTv)
+
+        val errBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        errBtns.addView(
+            makeBtn("Copy", p.surface, p.text, p.border, 18f) {
+                copyText("Error Log", ErrorLogger.formatExport(ErrorLogger.loadAll(this)))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        errBtns.addView(
+            makeBtn("Share", p.surface, p.text, p.border, 18f) {
+                shareText("Joker BT Error Log", ErrorLogger.formatExport(ErrorLogger.loadAll(this)))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        errBtns.addView(
+            makeBtn("Clear", p.surface, p.muted, p.border, 18f) {
+                ErrorLogger.clearAll(this)
+                Toast.makeText(this, "Error log cleared", Toast.LENGTH_SHORT).show()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+        )
+        errCard.addView(errBtns, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        parent.addView(errCard, cardMargin())
+
         refreshPairedDevicesUi()
     }
 
@@ -2354,8 +2918,16 @@ class MainActivity : AppCompatActivity() {
                 activeTab = AppTab.REPLAY
                 renderActiveTab()
             } catch (err: Throwable) {
-                lastReplayStatus = "Could not read file: ${err.message ?: "unsupported format"}"
+                val msg = err.message ?: "unsupported format"
+                lastReplayStatus = "Could not read file: $msg"
                 replayStatusView?.text = lastReplayStatus
+                ErrorLogger.report(
+                    this@MainActivity,
+                    "FILE_REPLAY",
+                    "Failed to open file",
+                    msg,
+                    "Use a valid .xlsx, .csv, .ps1, .bat, or .txt file stored on the phone."
+                )
             }
         }
     }

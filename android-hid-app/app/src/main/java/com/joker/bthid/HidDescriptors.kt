@@ -39,6 +39,7 @@ object HidDescriptors {
     const val KEY_F: Byte = 0x09
     const val KEY_S: Byte = 0x16
     const val KEY_V: Byte = 0x19
+    const val KEY_CAPS_LOCK: Byte = 0x39
 
     val KEYBOARD_MOUSE_DESCRIPTOR: ByteArray = byteArrayOf(
         // ---------------- Keyboard (Report ID 1) ----------------
