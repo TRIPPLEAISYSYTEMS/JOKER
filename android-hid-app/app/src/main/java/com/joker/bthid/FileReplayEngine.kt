@@ -50,7 +50,7 @@ object FileReplayEngine {
         sourceType = "script",
         sheets = mapOf(
             "Lines" to listOf(
-                listOf("# Joker System Health Check"),
+                listOf("# Workstation System Health Check"),
                 listOf("Get-Date -Format \"yyyy-MM-dd HH:mm:ss\""),
                 listOf("Get-ChildItem -File | Select-Object -First 10 Name, Length"),
                 listOf("Get-PSDrive -PSProvider FileSystem | Select Name, Free"),

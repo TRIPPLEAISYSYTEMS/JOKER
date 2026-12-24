@@ -60,7 +60,7 @@ object HumanWorkflows {
 
     private val researchNotes = listOf(
         "Double-check Q3 summary figures before finalizing.",
-        "Good reference — compare latency notes with section 2.",
+        "Good reference - compare latency notes with section 2.",
         "Follow up on timeline dates during afternoon review.",
         "Key takeaway: verify totals after updating row entries.",
         "Re-read pricing assumptions on the previous tab."
@@ -110,9 +110,112 @@ object HumanWorkflows {
         }
     }
 
+    suspend fun performCompletionAction(
+        service: JokerHidService,
+        config: WorkflowStore.CompletionConfig,
+        onStep: (String) -> Unit
+    ) {
+        if (config.action == WorkflowStore.CompletionAction.NONE) return
+        val cmd = when (config.action) {
+            WorkflowStore.CompletionAction.NONE -> return
+            WorkflowStore.CompletionAction.COMMAND -> config.customCommand.trim()
+            WorkflowStore.CompletionAction.SLEEP ->
+                "powershell -NoProfile -WindowStyle Hidden -Command \"Add-Type -Assembly System.Windows.Forms;[System.Windows.Forms.Application]::SetSuspendState('Suspend',\$false,\$false)\""
+            WorkflowStore.CompletionAction.HIBERNATE -> "shutdown /h"
+            WorkflowStore.CompletionAction.SHUTDOWN -> "shutdown /s /t 15"
+        }
+        if (cmd.isBlank()) {
+            onStep("Completion action skipped: custom command was blank.")
+            return
+        }
+        service.waitIfPaused()
+        onStep("Completion: opening Windows Run (Win+R)...")
+        delay(450L)
+        service.ensureCapsLockOff()
+        service.sendKeySuspend(HidDescriptors.KEY_R, HidDescriptors.MOD_LEFT_GUI)
+        delay(850L)
+        service.ensureCapsLockOff()
+        onStep("Completion: running ${config.action.label}...")
+        service.typeTextHuman(cmd, wpm = 62, simulateTypos = false, exactMode = true)
+        delay(220L)
+        service.sendKeySuspend(HidDescriptors.KEY_ENTER)
+        delay(350L)
+        onStep("Completion sent: ${cmd.take(42)}")
+    }
+
+    suspend fun runCatalogItemOnce(
+        service: JokerHidService,
+        title: String,
+        payload: String,
+        isMousePattern: Boolean,
+        pressEnter: Boolean,
+        wpm: Int,
+        repeatCount: Int = 1,
+        pauseBetweenSec: Int = 2,
+        onStep: (String) -> Unit
+    ) {
+        val reps = repeatCount.coerceIn(1, 50)
+        for (r in 1..reps) {
+            if (skipRequested) break
+            service.waitIfPaused()
+            if (isMousePattern) {
+                onStep("Mouse pattern ($r/$reps): $title")
+                service.runMousePattern(payload)
+            } else {
+                onStep("Typing ($r/$reps): ${payload.take(36)}")
+                service.ensureCapsLockOff()
+                service.typeTextHuman(payload, wpm, simulateTypos = false, exactMode = true)
+                if (pressEnter) {
+                    delay(110L)
+                    service.sendKeySuspend(HidDescriptors.KEY_ENTER)
+                }
+            }
+            if (r < reps && !skipRequested) {
+                sleepInterruptible(service, pauseBetweenSec.coerceIn(1, 60) * 1000L, "Repeat pause", onStep)
+            }
+        }
+    }
+
+    private suspend fun executeScriptQueueStep(
+        service: JokerHidService,
+        item: WorkflowStore.QueueItem,
+        onStep: (String) -> Unit
+    ) {
+        val lines = item.payload
+            .lineSequence()
+            .map { it.trimEnd() }
+            .filter { line ->
+                val t = line.trim()
+                t.isNotEmpty() && !t.startsWith("#") && !t.startsWith("REM ", ignoreCase = true)
+            }
+            .toList()
+        if (lines.isEmpty()) {
+            onStep("Script '${item.name}' has no executable lines.")
+            return
+        }
+        val reps = item.repeatCount.coerceIn(1, 20)
+        for (r in 1..reps) {
+            if (skipRequested) break
+            for ((lIdx, line) in lines.withIndex()) {
+                if (skipRequested) break
+                service.waitIfPaused()
+                onStep("Script ($r/$reps) line ${lIdx + 1}/${lines.size}: ${line.take(30)}")
+                service.ensureCapsLockOff()
+                service.typeTextHuman(line, item.typingWpm, simulateTypos = false, exactMode = true)
+                delay(100L)
+                service.sendKeySuspend(HidDescriptors.KEY_ENTER)
+                delay(Random.nextLong(190L, 420L))
+            }
+            if (r < reps && !skipRequested) {
+                sleepInterruptible(service, item.intervalMinSec.coerceIn(1, 60) * 1000L, "Script repeat pause", onStep)
+            }
+        }
+    }
+
     suspend fun runSimulator(
         service: JokerHidService,
         cfg: SimulatorConfig,
+        completion: WorkflowStore.CompletionConfig = WorkflowStore.CompletionConfig(),
         onStep: (String) -> Unit
     ) {
         val startMs = System.currentTimeMillis()
@@ -209,18 +312,22 @@ object HumanWorkflows {
             onStep("Skipped to next workflow...")
         } else {
             onStep("Completed $effectiveDurationMin min session ($cycle cycles).")
+            if (effectiveDurationMin > 0 && completion.action != WorkflowStore.CompletionAction.NONE) {
+                performCompletionAction(service, completion, onStep)
+            }
         }
     }
 
     /**
-     * Runs an ordered list of workflow presets end-to-end for hours.
-     * Supports single pass (targetTotalHours = 0) or looping until targetTotalHours elapses,
-     * with randomized transition breaks and Skip support between presets.
+     * Runs an ordered list of workflows, 1,000-catalog actions, or full scripts end-to-end.
+     * Supports loopCount (1..N or -1 infinite) when targetTotalHours == 0, or looping until targetTotalHours elapses,
+     * with randomized transition breaks, Skip support, and optional PC completion action (command/sleep/hibernate/shutdown).
      */
     suspend fun runWorkflowQueue(
         service: JokerHidService,
         queue: List<WorkflowStore.QueueItem>,
         settings: WorkflowStore.QueueSettings,
+        completion: WorkflowStore.CompletionConfig = WorkflowStore.CompletionConfig(),
         onProgress: (QueueProgress) -> Unit
     ) {
         if (queue.isEmpty()) return
@@ -230,8 +337,9 @@ object HumanWorkflows {
         } else {
             Long.MAX_VALUE
         }
-        val loGap = settings.gapMinSec.coerceIn(5, 300)
-        val hiGap = maxOf(loGap, settings.gapMaxSec.coerceIn(5, 600))
+        val targetLoops = if (settings.targetTotalHours > 0) Int.MAX_VALUE else settings.loopCount
+        val loGap = settings.gapMinSec.coerceIn(1, 300)
+        val hiGap = maxOf(loGap, settings.gapMaxSec.coerceIn(1, 600))
         var round = 1
 
         while (true) {
@@ -248,6 +356,11 @@ object HumanWorkflows {
                             "Marathon complete (${settings.targetTotalHours}h target reached)."
                         )
                     )
+                    if (completion.action != WorkflowStore.CompletionAction.NONE) {
+                        performCompletionAction(service, completion) { step ->
+                            onProgress(QueueProgress(round, queue.lastIndex, queue.size, item.name, 0, false, step))
+                        }
+                    }
                     return
                 }
 
@@ -255,37 +368,102 @@ object HumanWorkflows {
                 service.waitIfPaused()
                 service.ensureCapsLockOff()
 
-                val stepDurationMin = item.durationMinutes.coerceIn(1, 240)
-                val stepStartMs = System.currentTimeMillis()
-                val stepEndMs = minOf(stepStartMs + stepDurationMin * 60_000L, marathonEndMs)
-                val effectiveMins = ((stepEndMs - stepStartMs) / 60_000L).toInt().coerceAtLeast(1)
-                val cfg = item.toSimulatorConfig().copy(durationMinutes = effectiveMins)
-
-                onProgress(
-                    QueueProgress(
-                        round,
-                        idx,
-                        queue.size,
-                        item.name,
-                        ((stepEndMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0),
-                        false,
-                        "Pass $round · Step ${idx + 1}/${queue.size}: ${item.name} (${effectiveMins}m)"
-                    )
-                )
-
-                runSimulator(service, cfg) { stepText ->
-                    val remSec = ((stepEndMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
-                    onProgress(
-                        QueueProgress(
-                            round,
-                            idx,
-                            queue.size,
-                            item.name,
-                            remSec,
-                            false,
-                            "[$round] ${idx + 1}/${queue.size} ${item.name} · $stepText"
+                when (item.itemType) {
+                    "catalog" -> {
+                        onProgress(
+                            QueueProgress(
+                                round,
+                                idx,
+                                queue.size,
+                                item.name,
+                                0,
+                                false,
+                                "[Pass $round] ${idx + 1}/${queue.size} ${item.name} (${item.repeatCount}x)"
+                            )
                         )
-                    )
+                        runCatalogItemOnce(
+                            service = service,
+                            title = item.name,
+                            payload = item.payload,
+                            isMousePattern = item.isMousePattern,
+                            pressEnter = item.pressEnter,
+                            wpm = item.typingWpm,
+                            repeatCount = item.repeatCount,
+                            pauseBetweenSec = item.intervalMinSec
+                        ) { stepText ->
+                            onProgress(
+                                QueueProgress(
+                                    round,
+                                    idx,
+                                    queue.size,
+                                    item.name,
+                                    0,
+                                    false,
+                                    "[$round] ${idx + 1}/${queue.size} ${item.name} · $stepText"
+                                )
+                            )
+                        }
+                    }
+                    "script" -> {
+                        onProgress(
+                            QueueProgress(
+                                round,
+                                idx,
+                                queue.size,
+                                item.name,
+                                0,
+                                false,
+                                "[Pass $round] ${idx + 1}/${queue.size} Script: ${item.name}"
+                            )
+                        )
+                        executeScriptQueueStep(service, item) { stepText ->
+                            onProgress(
+                                QueueProgress(
+                                    round,
+                                    idx,
+                                    queue.size,
+                                    item.name,
+                                    0,
+                                    false,
+                                    "[$round] ${idx + 1}/${queue.size} ${item.name} · $stepText"
+                                )
+                            )
+                        }
+                    }
+                    else -> {
+                        val stepDurationMin = item.durationMinutes.coerceIn(1, 240)
+                        val stepStartMs = System.currentTimeMillis()
+                        val stepEndMs = minOf(stepStartMs + stepDurationMin * 60_000L, marathonEndMs)
+                        val effectiveMins = ((stepEndMs - stepStartMs) / 60_000L).toInt().coerceAtLeast(1)
+                        val cfg = item.toSimulatorConfig().copy(durationMinutes = effectiveMins)
+
+                        onProgress(
+                            QueueProgress(
+                                round,
+                                idx,
+                                queue.size,
+                                item.name,
+                                ((stepEndMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0),
+                                false,
+                                "Pass $round · Step ${idx + 1}/${queue.size}: ${item.name} (${effectiveMins}m)"
+                            )
+                        )
+
+                        runSimulator(service, cfg) { stepText ->
+                            val remSec = ((stepEndMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+                            onProgress(
+                                QueueProgress(
+                                    round,
+                                    idx,
+                                    queue.size,
+                                    item.name,
+                                    remSec,
+                                    false,
+                                    "[$round] ${idx + 1}/${queue.size} ${item.name} · $stepText"
+                                )
+                            )
+                        }
+                    }
                 }
 
                 skipRequested = false
@@ -293,9 +471,12 @@ object HumanWorkflows {
                     break
                 }
 
-                // Transition break gap between workflows (except after the final step of a single pass)
-                val isVeryLastSinglePass = settings.targetTotalHours == 0 && idx == queue.lastIndex
-                if (!isVeryLastSinglePass) {
+                val isLastStepOfFinalPass = settings.targetTotalHours == 0 &&
+                    targetLoops > 0 &&
+                    round >= targetLoops &&
+                    idx == queue.lastIndex
+
+                if (!isLastStepOfFinalPass) {
                     val gapSec = Random.nextInt(loGap, hiGap + 1)
                     var left = gapSec
                     while (left > 0 && !skipRequested && System.currentTimeMillis() < marathonEndMs) {
@@ -319,7 +500,8 @@ object HumanWorkflows {
                 }
             }
 
-            if (settings.targetTotalHours == 0) {
+            if (settings.targetTotalHours == 0 && targetLoops > 0 && round >= targetLoops) {
+                val passMsg = if (targetLoops == 1) "1 pass" else "$round passes"
                 onProgress(
                     QueueProgress(
                         round,
@@ -328,9 +510,14 @@ object HumanWorkflows {
                         queue.last().name,
                         0,
                         false,
-                        "Queue finished! Completed all ${queue.size} workflows end-to-end."
+                        "Queue finished! Completed ${queue.size} items × $passMsg."
                     )
                 )
+                if (completion.action != WorkflowStore.CompletionAction.NONE) {
+                    performCompletionAction(service, completion) { step ->
+                        onProgress(QueueProgress(round, queue.lastIndex, queue.size, queue.last().name, 0, false, step))
+                    }
+                }
                 return
             }
             round++
@@ -577,19 +764,19 @@ object HumanWorkflows {
         wpm: Int,
         @Suppress("UNUSED_PARAMETER") typos: Boolean = false,
         onStep: (String) -> Unit
-    ) = runSimulator(service, SimulatorConfig(mode = "excel", typingWpm = wpm, simulateTypos = false), onStep)
+    ) = runSimulator(service, SimulatorConfig(mode = "excel", typingWpm = wpm, simulateTypos = false), onStep = onStep)
 
     suspend fun runPowerShellHumanWorkflow(
         service: JokerHidService,
         wpm: Int,
         @Suppress("UNUSED_PARAMETER") typos: Boolean = false,
         onStep: (String) -> Unit
-    ) = runSimulator(service, SimulatorConfig(mode = "powershell", typingWpm = wpm, simulateTypos = false), onStep)
+    ) = runSimulator(service, SimulatorConfig(mode = "powershell", typingWpm = wpm, simulateTypos = false), onStep = onStep)
 
     suspend fun runMixedWorkSession(
         service: JokerHidService,
         wpm: Int,
         @Suppress("UNUSED_PARAMETER") typos: Boolean = false,
         onStep: (String) -> Unit
-    ) = runSimulator(service, SimulatorConfig(mode = "playlist", typingWpm = wpm, simulateTypos = false), onStep)
+    ) = runSimulator(service, SimulatorConfig(mode = "playlist", typingWpm = wpm, simulateTypos = false), onStep = onStep)
 }

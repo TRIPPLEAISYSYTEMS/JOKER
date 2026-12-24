@@ -37,8 +37,11 @@ object HidDescriptors {
     const val KEY_C: Byte = 0x06
     const val KEY_D: Byte = 0x07
     const val KEY_F: Byte = 0x09
+    const val KEY_L: Byte = 0x0F
+    const val KEY_R: Byte = 0x15
     const val KEY_S: Byte = 0x16
     const val KEY_V: Byte = 0x19
+    const val KEY_X: Byte = 0x1B
     const val KEY_CAPS_LOCK: Byte = 0x39
 
     val KEYBOARD_MOUSE_DESCRIPTOR: ByteArray = byteArrayOf(
@@ -66,6 +69,15 @@ object HidDescriptors {
         0x19, 0x00,       // Usage Minimum (0)
         0x29, 0x6F,       // Usage Maximum (111)
         0x81.toByte(), 0x00, // Input (Data, Array)
+        0x05, 0x08,       // Usage Page (LEDs)
+        0x19, 0x01,       // Usage Minimum (Num Lock)
+        0x29, 0x05,       // Usage Maximum (Kana)
+        0x95.toByte(), 0x05, // Report Count (5)
+        0x75, 0x01,       // Report Size (1)
+        0x91.toByte(), 0x02, // Output (Data, Variable, Absolute) - LEDs
+        0x95.toByte(), 0x01, // Report Count (1)
+        0x75, 0x03,       // Report Size (3)
+        0x91.toByte(), 0x01, // Output (Constant) - LED Padding
         0xC0.toByte(),    // End Collection
 
         // ---------------- Mouse (Report ID 2) ----------------

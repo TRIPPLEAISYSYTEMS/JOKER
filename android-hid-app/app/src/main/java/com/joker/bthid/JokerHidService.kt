@@ -413,9 +413,9 @@ class JokerHidService : Service() {
 
     private fun registerHidApp(hid: BluetoothHidDevice) {
         val sdp = BluetoothHidDeviceAppSdpSettings(
-            "Joker Mouse & Keyboard",
-            "On-phone Bluetooth HID mouse, keyboard & file replay",
-            "Joker",
+            "Wireless Keyboard & Mouse",
+            "Bluetooth HID Combo Keyboard and Mouse",
+            "HID Peripheral",
             BluetoothHidDevice.SUBCLASS1_COMBO,
             HidDescriptors.KEYBOARD_MOUSE_DESCRIPTOR
         )
@@ -433,7 +433,7 @@ class JokerHidService : Service() {
             override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
                 hidRegistered = registered
                 if (registered) {
-                    logEvent("SDP registered (Joker Mouse & Keyboard visible to PC)")
+                    logEvent("SDP registered (Wireless Keyboard & Mouse HID ready)")
                     if (pluggedDevice != null) {
                         connectedHost = pluggedDevice
                         connectingAddress = null
@@ -849,19 +849,19 @@ class JokerHidService : Service() {
             if (modifiers != 0.toByte()) {
                 // Press modifier first so Windows registers the chord cleanly
                 device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
-                Thread.sleep(16L)
+                Thread.sleep(Random.nextLong(14, 24))
             }
             val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
             val ok = device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
             if (!ok) reportSendFailure("keyboard", "PC did not accept HID keystroke")
-            Thread.sleep(Random.nextLong(26, 46))
+            Thread.sleep(Random.nextLong(34, 68))
             if (modifiers != 0.toByte()) {
                 // Release key before releasing modifier to prevent Shift bleed onto adjacent characters
                 device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
-                Thread.sleep(14L)
+                Thread.sleep(Random.nextLong(12, 20))
             }
             sendReleaseReliable(host, device)
-            Thread.sleep(if (modifiers != 0.toByte()) 40L else 22L)
+            Thread.sleep(if (modifiers != 0.toByte()) Random.nextLong(38, 52) else Random.nextLong(22, 34))
         } catch (t: Throwable) {
             reportSendFailure("keyboard", t.message ?: t.javaClass.simpleName)
         }
@@ -873,19 +873,19 @@ class JokerHidService : Service() {
         try {
             if (modifiers != 0.toByte()) {
                 device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
-                delay(18L)
+                delay(Random.nextLong(16, 26))
             }
             val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
             val ok = device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
             if (!ok) reportSendFailure("keyboard", "PC did not accept HID keystroke")
-            delay(Random.nextLong(28, 48))
+            delay(Random.nextLong(34, 68))
             if (modifiers != 0.toByte()) {
                 device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
-                delay(14L)
+                delay(Random.nextLong(12, 20))
             }
             sendReleaseReliableSuspend(host, device)
             // Extra gap after Shift chords prevents Windows from inverting the next character's case
-            delay(if (modifiers != 0.toByte()) 44L else 26L)
+            delay(if (modifiers != 0.toByte()) Random.nextLong(40, 56) else Random.nextLong(24, 38))
         } catch (t: Throwable) {
             reportSendFailure("keyboard", t.message ?: t.javaClass.simpleName)
         }
@@ -969,7 +969,11 @@ class JokerHidService : Service() {
             }
             "PATTERN:SCROLL_BURST_DOWN" -> scrollBurstHuman(2, 5, null)
             "PATTERN:SCROLL_BURST_UP" -> {
-                repeat(4) { sendMouseReport(0, 0, 0, 2); delay(140L) }
+                repeat(4) {
+                    waitIfPaused()
+                    sendMouseReport(0, 0, 0, 2)
+                    delay(Random.nextLong(115, 225))
+                }
             }
             "PATTERN:MICRO_DRIFT" -> {
                 moveMouseSmooth(Random.nextInt(-30, 31), Random.nextInt(-22, 23), 16)
@@ -977,7 +981,12 @@ class JokerHidService : Service() {
             "PATTERN:DOUBLE_CLICK" -> clickMouse(1, true)
             "PATTERN:LEFT_CLICK" -> clickMouse(1, false)
             "PATTERN:RIGHT_CLICK" -> clickMouse(2, false)
-            "PATTERN:REST_15S" -> delay(15000L)
+            "PATTERN:REST_15S" -> {
+                repeat(15) {
+                    waitIfPaused()
+                    delay(1000L)
+                }
+            }
             else -> {
                 moveMouseSmooth(Random.nextInt(-120, 121), Random.nextInt(-80, 81), 22)
             }

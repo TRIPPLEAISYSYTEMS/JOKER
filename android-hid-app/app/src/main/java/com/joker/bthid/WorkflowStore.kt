@@ -57,6 +57,31 @@ object WorkflowStore {
             )
     }
 
+    enum class CompletionAction(val id: String, val label: String) {
+        NONE("none", "Do nothing (stop cleanly)"),
+        COMMAND("command", "Run custom PC command"),
+        SLEEP("sleep", "Put PC to Sleep"),
+        HIBERNATE("hibernate", "Hibernate PC"),
+        SHUTDOWN("shutdown", "Shut down PC (15s delay)");
+
+        companion object {
+            fun fromId(id: String?): CompletionAction = entries.firstOrNull { it.id == id } ?: NONE
+        }
+    }
+
+    data class CompletionConfig(
+        val action: CompletionAction = CompletionAction.NONE,
+        val customCommand: String = ""
+    ) {
+        fun summary(): String = when (action) {
+            CompletionAction.NONE -> "None"
+            CompletionAction.COMMAND -> if (customCommand.isBlank()) "Run command" else "Cmd: ${customCommand.take(26)}"
+            CompletionAction.SLEEP -> "PC Sleep"
+            CompletionAction.HIBERNATE -> "PC Hibernate"
+            CompletionAction.SHUTDOWN -> "PC Shutdown (15s)"
+        }
+    }
+
     data class QueueItem(
         val queueId: String,
         val workflowId: String,
@@ -70,17 +95,39 @@ object WorkflowStore {
         val simulateTypos: Boolean = false,
         val scrollBack: Boolean = true,
         val deadZoneResting: Boolean = true,
-        val safeShortcuts: Boolean = true
+        val safeShortcuts: Boolean = true,
+        val itemType: String = "workflow", // "workflow" | "catalog" | "script"
+        val payload: String = "",
+        val catalogCategory: String = "",
+        val isMousePattern: Boolean = false,
+        val pressEnter: Boolean = true,
+        val repeatCount: Int = 1
     ) {
-        fun modeLabel(): String = when (mode) {
-            "excel" -> "Excel"
-            "research" -> "Research"
-            "review" -> "Doc Review"
-            "powershell" -> "PowerShell"
-            "keepawake" -> "Keep-Awake"
-            "playlist" -> "Mix"
-            "idle" -> "Break"
-            else -> mode
+        fun modeLabel(): String = when (itemType) {
+            "catalog" -> when (catalogCategory) {
+                "excel" -> "Cat · Excel"
+                "cmd" -> "Cat · CMD"
+                "powershell" -> "Cat · PS"
+                "mouse" -> "Cat · Mouse"
+                "tests" -> "Cat · Test"
+                else -> "Catalog"
+            }
+            "script" -> "Script · ${catalogCategory.uppercase().ifBlank { "PS" }}"
+            else -> when (mode) {
+                "excel" -> "Excel"
+                "research" -> "Research"
+                "review" -> "Doc Review"
+                "powershell" -> "PowerShell"
+                "keepawake" -> "Keep-Awake"
+                "playlist" -> "Mix"
+                "idle" -> "Break"
+                else -> mode
+            }
+        }
+
+        fun durationOrRepeatLabel(): String = when (itemType) {
+            "catalog", "script" -> "${repeatCount}x"
+            else -> "${durationMinutes}m"
         }
 
         fun toSimulatorConfig(): HumanWorkflows.SimulatorConfig =
@@ -99,7 +146,8 @@ object WorkflowStore {
     }
 
     data class QueueSettings(
-        val targetTotalHours: Int = 0, // 0 = run queue once end-to-end, 2..12 = loop up to N hours
+        val targetTotalHours: Int = 0, // 0 = use loopCount; 1..24 = loop for N hours
+        val loopCount: Int = 1,        // 1 = single pass, >1 = N loops, -1 = loop forever
         val gapMinSec: Int = 15,
         val gapMaxSec: Int = 45
     )
@@ -209,6 +257,7 @@ object WorkflowStore {
     private const val PREF_KEY = "preferred_workflows_json_v1"
     private const val QUEUE_KEY = "workflow_queue_json_v1"
     private const val QUEUE_SETTINGS_KEY = "workflow_queue_settings_v1"
+    private const val COMPLETION_KEY = "completion_config_v1"
 
     fun queueItemFromWorkflow(wf: PreferredWorkflow, overrideMinutes: Int? = null): QueueItem {
         val mins = overrideMinutes ?: when {
@@ -229,7 +278,84 @@ object WorkflowStore {
             simulateTypos = false,
             scrollBack = wf.scrollBack,
             deadZoneResting = wf.deadZoneResting,
-            safeShortcuts = wf.safeShortcuts
+            safeShortcuts = wf.safeShortcuts,
+            itemType = "workflow"
+        )
+    }
+
+    fun queueItemFromCatalog(
+        item: CatalogLibrary.CatalogItem,
+        wrapPsForCmd: Boolean = false,
+        repeatCount: Int = 1,
+        typingWpm: Int = 48
+    ): QueueItem {
+        val payload = if (wrapPsForCmd && item.category == "powershell") {
+            CatalogLibrary.wrapPowerShellForCmd(item.payload)
+        } else {
+            item.payload
+        }
+        val colorHex = when (item.category) {
+            "excel" -> "#10B981"
+            "cmd" -> "#F59E0B"
+            "powershell" -> "#06B6D4"
+            "mouse" -> "#EC4899"
+            else -> "#8B5CF6"
+        }
+        return QueueItem(
+            queueId = "q-" + UUID.randomUUID().toString().take(8),
+            workflowId = item.id,
+            name = item.title,
+            mode = item.category,
+            colorHex = colorHex,
+            durationMinutes = 1,
+            typingWpm = typingWpm.coerceIn(22, 110),
+            intervalMinSec = 3,
+            intervalMaxSec = 8,
+            simulateTypos = false,
+            scrollBack = false,
+            deadZoneResting = false,
+            safeShortcuts = false,
+            itemType = "catalog",
+            payload = payload,
+            catalogCategory = item.category,
+            isMousePattern = item.isMousePattern,
+            pressEnter = item.pressEnter,
+            repeatCount = repeatCount.coerceIn(1, 50)
+        )
+    }
+
+    fun queueItemFromScript(
+        item: ScriptLibrary.ScriptItem,
+        resolvedCode: String,
+        repeatCount: Int = 1,
+        typingWpm: Int = 48
+    ): QueueItem {
+        val colorHex = when (item.category) {
+            "excel" -> "#10B981"
+            "cmd" -> "#F59E0B"
+            "maintenance" -> "#3B82F6"
+            else -> "#06B6D4"
+        }
+        return QueueItem(
+            queueId = "q-" + UUID.randomUUID().toString().take(8),
+            workflowId = item.id,
+            name = item.title,
+            mode = item.language,
+            colorHex = colorHex,
+            durationMinutes = 2,
+            typingWpm = typingWpm.coerceIn(22, 110),
+            intervalMinSec = 4,
+            intervalMaxSec = 10,
+            simulateTypos = false,
+            scrollBack = false,
+            deadZoneResting = false,
+            safeShortcuts = false,
+            itemType = "script",
+            payload = resolvedCode,
+            catalogCategory = item.language,
+            isMousePattern = false,
+            pressEnter = true,
+            repeatCount = repeatCount.coerceIn(1, 20)
         )
     }
 
@@ -341,7 +467,13 @@ object WorkflowStore {
                         simulateTypos = false,
                         scrollBack = o.optBoolean("scrollBack", true),
                         deadZoneResting = o.optBoolean("deadZoneResting", true),
-                        safeShortcuts = o.optBoolean("safeShortcuts", true)
+                        safeShortcuts = o.optBoolean("safeShortcuts", true),
+                        itemType = o.optString("itemType", "workflow"),
+                        payload = o.optString("payload", ""),
+                        catalogCategory = o.optString("catalogCategory", ""),
+                        isMousePattern = o.optBoolean("isMousePattern", false),
+                        pressEnter = o.optBoolean("pressEnter", true),
+                        repeatCount = o.optInt("repeatCount", 1).coerceIn(1, 50)
                     )
                 )
             }
@@ -368,6 +500,12 @@ object WorkflowStore {
             o.put("scrollBack", q.scrollBack)
             o.put("deadZoneResting", q.deadZoneResting)
             o.put("safeShortcuts", q.safeShortcuts)
+            o.put("itemType", q.itemType)
+            if (q.payload.isNotEmpty()) o.put("payload", q.payload)
+            if (q.catalogCategory.isNotEmpty()) o.put("catalogCategory", q.catalogCategory)
+            o.put("isMousePattern", q.isMousePattern)
+            o.put("pressEnter", q.pressEnter)
+            o.put("repeatCount", q.repeatCount)
             arr.put(o)
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -381,10 +519,13 @@ object WorkflowStore {
         val raw = prefs.getString(QUEUE_SETTINGS_KEY, null) ?: return QueueSettings()
         return try {
             val o = JSONObject(raw)
-            val gapMin = o.optInt("gapMinSec", 15).coerceIn(5, 300)
-            val gapMax = maxOf(gapMin, o.optInt("gapMaxSec", 45).coerceIn(5, 600))
+            val gapMin = o.optInt("gapMinSec", 15).coerceIn(1, 300)
+            val gapMax = maxOf(gapMin, o.optInt("gapMaxSec", 45).coerceIn(1, 600))
+            val rawLoops = o.optInt("loopCount", 1)
+            val loopCount = if (rawLoops < 0) -1 else rawLoops.coerceIn(1, 1000)
             QueueSettings(
                 targetTotalHours = o.optInt("targetTotalHours", 0).coerceIn(0, 24),
+                loopCount = loopCount,
                 gapMinSec = gapMin,
                 gapMaxSec = gapMax
             )
@@ -396,11 +537,36 @@ object WorkflowStore {
     fun saveQueueSettings(context: Context, settings: QueueSettings) {
         val o = JSONObject()
         o.put("targetTotalHours", settings.targetTotalHours)
+        o.put("loopCount", settings.loopCount)
         o.put("gapMinSec", settings.gapMinSec)
         o.put("gapMaxSec", settings.gapMaxSec)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(QUEUE_SETTINGS_KEY, o.toString())
+            .apply()
+    }
+
+    fun loadCompletionConfig(context: Context): CompletionConfig {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(COMPLETION_KEY, null) ?: return CompletionConfig()
+        return try {
+            val o = JSONObject(raw)
+            CompletionConfig(
+                action = CompletionAction.fromId(o.optString("action", "none")),
+                customCommand = o.optString("customCommand", "")
+            )
+        } catch (_: Throwable) {
+            CompletionConfig()
+        }
+    }
+
+    fun saveCompletionConfig(context: Context, cfg: CompletionConfig) {
+        val o = JSONObject()
+        o.put("action", cfg.action.id)
+        o.put("customCommand", cfg.customCommand)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(COMPLETION_KEY, o.toString())
             .apply()
     }
 
