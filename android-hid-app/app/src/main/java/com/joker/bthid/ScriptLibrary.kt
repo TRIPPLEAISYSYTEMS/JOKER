@@ -311,7 +311,7 @@ object ScriptLibrary {
                 "${PS_VAR}cpu = Get-CimInstance Win32_Processor | Select-Object -First 1",
                 "${PS_VAR}bios = Get-CimInstance Win32_BIOS",
                 "${PS_VAR}uptime = (Get-Date) - ${PS_VAR}os.LastBootUpTime",
-                "${PS_VAR}out.Add(\"Host: ${PS_VAR}($env:COMPUTERNAME) | User: ${PS_VAR}($env:USERNAME)\")",
+                "${PS_VAR}out.Add(\"Host: ${PS_VAR}(${PS_VAR}env:COMPUTERNAME) | User: ${PS_VAR}(${PS_VAR}env:USERNAME)\")",
                 "${PS_VAR}out.Add(\"OS: ${PS_VAR}(${PS_VAR}os.Caption) (${PS_VAR}(${PS_VAR}os.Version)) | Uptime: ${PS_VAR}([int]${PS_VAR}uptime.TotalHours)h ${PS_VAR}(${PS_VAR}uptime.Minutes)m\")",
                 "${PS_VAR}out.Add(\"Model: ${PS_VAR}(${PS_VAR}cs.Manufacturer) ${PS_VAR}(${PS_VAR}cs.Model) | BIOS: ${PS_VAR}(${PS_VAR}bios.SMBIOSBIOSVersion)\")",
                 "${PS_VAR}out.Add(\"CPU: ${PS_VAR}(${PS_VAR}cpu.Name) | Cores: ${PS_VAR}(${PS_VAR}cpu.NumberOfCores) | Load: ${PS_VAR}(${PS_VAR}cpu.LoadPercentage)%\")",

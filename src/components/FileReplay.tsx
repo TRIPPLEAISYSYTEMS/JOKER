@@ -28,6 +28,7 @@ interface FileReplayProps {
   presence: RoomPresence;
   onSend: (payload: Record<string, unknown>) => boolean;
   onGoToBridge: () => void;
+  onRunningChange?: (running: boolean) => void;
 }
 
 function colLetter(index: number): string {
@@ -47,7 +48,7 @@ function formatEst(sec: number): string {
   return `${m}m ${s}s`;
 }
 
-export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) {
+export function FileReplay({ presence, onSend, onGoToBridge, onRunningChange }: FileReplayProps) {
   const [data, setData] = useState<ParsedReplayData>(SAMPLE_EXCEL_REPLAY);
   const [layout, setLayout] = useState<ReplayLayoutMode>('grid');
   const [wpm, setWpm] = useState(52);
@@ -78,6 +79,10 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
   useEffect(() => {
     bridgeActiveRef.current = sendToBridge && presence.bridges > 0;
   }, [sendToBridge, presence.bridges]);
+
+  useEffect(() => {
+    onRunningChange?.(phase === 'countdown' || phase === 'typing');
+  }, [phase, onRunningChange]);
 
   useEffect(() => {
     return () => {

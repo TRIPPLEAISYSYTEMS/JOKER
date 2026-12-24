@@ -108,6 +108,10 @@ interface SettingsViewProps {
   onOpenBridge: () => void;
   onOpenPair: () => void;
   onOpenTutorial?: () => void;
+  deckWallpaperEnabled?: boolean;
+  deckWallpaperPreview?: boolean;
+  onToggleDeckWallpaper?: () => void;
+  onToggleDeckPreview?: () => void;
 }
 
 export function SettingsView({
@@ -127,6 +131,10 @@ export function SettingsView({
   onOpenBridge,
   onOpenPair,
   onOpenTutorial,
+  deckWallpaperEnabled = true,
+  deckWallpaperPreview = false,
+  onToggleDeckWallpaper,
+  onToggleDeckPreview,
 }: SettingsViewProps) {
   const [editing, setEditing] = useState<PreferredWorkflow | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -233,6 +241,33 @@ export function SettingsView({
                 );
               })}
             </div>
+
+            {onToggleDeckWallpaper && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 dark:border-slate-800">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={deckWallpaperEnabled}
+                    onChange={onToggleDeckWallpaper}
+                    className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span>Shuffling card-deck wallpaper when workflows or scripts run</span>
+                </label>
+                {onToggleDeckPreview && (
+                  <button
+                    type="button"
+                    onClick={onToggleDeckPreview}
+                    className={`inline-flex h-8 items-center rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      deckWallpaperPreview
+                        ? 'jk-btn-primary border-transparent'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1B243B] dark:text-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {deckWallpaperPreview ? 'Hide deck' : 'Preview deck'}
+                  </button>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Preferred Workflows Manager */}

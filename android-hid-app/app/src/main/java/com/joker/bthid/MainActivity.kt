@@ -33,6 +33,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -112,6 +113,8 @@ class MainActivity : AppCompatActivity() {
     private var activeTab: AppTab = AppTab.HOME
     private var isDarkMode: Boolean = true
     private var accentTheme: AccentTheme = AccentTheme.JOKER
+    private var deckWallpaperEnabled: Boolean = true
+    private var deckWallpaperPreview: Boolean = false
     private var keepScreenAwake: Boolean = true
     private var askSafeTargetCheck: Boolean = true
     private var lastStatusMessage: String = "Initializing Bluetooth..."
@@ -220,6 +223,7 @@ class MainActivity : AppCompatActivity() {
     private var navLabels: MutableMap<AppTab, TextView> = HashMap()
     private var navIndicators: MutableMap<AppTab, View> = HashMap()
     private var rootScroll: ScrollView? = null
+    private var deckWallpaperView: DeckShuffleWallpaperView? = null
 
     private val prefs by lazy { getSharedPreferences("joker_bt_prefs", Context.MODE_PRIVATE) }
 
@@ -322,6 +326,7 @@ class MainActivity : AppCompatActivity() {
         selectedDeviceAddress = prefs.getString("selected_bt_address", null)
         isDarkMode = prefs.getBoolean("dark_mode", true)
         accentTheme = AccentTheme.fromId(prefs.getString("accent_theme", AccentTheme.JOKER.id))
+        deckWallpaperEnabled = prefs.getBoolean("deck_wallpaper_enabled", true)
         keepScreenAwake = prefs.getBoolean("keep_screen_awake", true)
         askSafeTargetCheck = prefs.getBoolean("ask_safe_target", true)
         typingWpm = prefs.getInt("default_wpm", 48).coerceIn(22, 110)
@@ -401,6 +406,7 @@ class MainActivity : AppCompatActivity() {
             }
             batteryReceiverRegistered = false
         }
+        deckWallpaperView?.setActiveState(active = false, paused = true, dark = isDarkMode)
         super.onPause()
     }
 
@@ -504,7 +510,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun makeCard(p: Palette): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(p.card, p.border, 32f, 2)
+        background = rounded(withAlpha(p.card, 232), p.border, 32f, 2)
         setPadding(dp(16), dp(16), dp(16), dp(16))
     }
 
@@ -608,6 +614,18 @@ class MainActivity : AppCompatActivity() {
         tv.text = "${batteryPct}%$chg${if (lowBat) " LOW" else ""}$elapsedStr"
         tv.setTextColor(if (lowBat) p.warn else p.muted)
         headerPanicBtn?.visibility = if (running) View.VISIBLE else View.GONE
+        syncDeckWallpaperState()
+    }
+
+    private fun syncDeckWallpaperState() {
+        val running = workflowJob?.isActive == true
+        val paused = hidService?.isPaused() == true
+        val shouldShow = deckWallpaperEnabled && (running || deckWallpaperPreview)
+        deckWallpaperView?.setActiveState(
+            active = shouldShow,
+            paused = paused && !deckWallpaperPreview,
+            dark = isDarkMode
+        )
     }
 
     private fun confirmSafeTargetAndRun(
@@ -953,20 +971,38 @@ class MainActivity : AppCompatActivity() {
         updateHeaderBtBadge()
         updateTopTelemetry()
 
-        // Scrollable Content Area
+        // Scrollable Content Area layered over Animated Card-Deck Wallpaper
+        val contentAreaFrame = FrameLayout(this).apply {
+            setBackgroundColor(p.bg)
+        }
+        val wallpaper = DeckShuffleWallpaperView(this).apply {
+            visibility = View.GONE
+            alpha = 0f
+        }
+        deckWallpaperView = wallpaper
+        contentAreaFrame.addView(
+            wallpaper,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            setBackgroundColor(p.bg)
+            setBackgroundColor(Color.TRANSPARENT)
         }
         rootScroll = scroll
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
             setPadding(dp(14), dp(14), dp(14), dp(24))
         }
         contentContainer = body
         scroll.addView(body)
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        contentAreaFrame.addView(
+            scroll,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        root.addView(contentAreaFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         // Native Fixed Bottom Navigation Bar
         root.addView(View(this).apply { setBackgroundColor(p.border) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
@@ -1012,6 +1048,7 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
+        syncDeckWallpaperState()
         renderActiveTab()
     }
 
@@ -3252,7 +3289,7 @@ class MainActivity : AppCompatActivity() {
                         renderActiveTab()
                     }
                 }
-                val lineCt = ScriptLibrary.lineCount(item.code)
+                val lineCt = ScriptLibrary.lineCount(item.template)
                 row.addView(TextView(this).apply {
                     text = "${item.title} · ${item.language.uppercase()} (~$lineCt lines)"
                     textSize = 13f
@@ -3270,7 +3307,7 @@ class MainActivity : AppCompatActivity() {
         parent.addView(listCard, cardMargin())
 
         val detailCard = makeCard(p)
-        val selectedLines = ScriptLibrary.lineCount(selected.code)
+        val selectedLines = ScriptLibrary.lineCount(selected.template)
         detailCard.addView(TextView(this).apply {
             text = "${selected.title} (~$selectedLines lines)"
             textSize = 15f
@@ -3726,6 +3763,48 @@ class MainActivity : AppCompatActivity() {
             )
         }
         themeCard.addView(swatchRow)
+
+        val wpRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val wpCb = CheckBox(this).apply {
+            text = "Shuffling card-deck wallpaper while running"
+            textSize = 12f
+            isChecked = deckWallpaperEnabled
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                deckWallpaperEnabled = checked
+                if (!checked) deckWallpaperPreview = false
+                prefs.edit().putBoolean("deck_wallpaper_enabled", checked).apply()
+                syncDeckWallpaperState()
+            }
+        }
+        wpRow.addView(wpCb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        wpRow.addView(
+            makeBtn(
+                if (deckWallpaperPreview) "Hide Deck" else "Preview",
+                if (deckWallpaperPreview) p.accent else p.surface,
+                if (deckWallpaperPreview) Color.WHITE else p.text,
+                if (deckWallpaperPreview) p.accent else p.border,
+                16f
+            ) {
+                if (!deckWallpaperEnabled) {
+                    deckWallpaperEnabled = true
+                    prefs.edit().putBoolean("deck_wallpaper_enabled", true).apply()
+                }
+                deckWallpaperPreview = !deckWallpaperPreview
+                syncDeckWallpaperState()
+                renderActiveTab()
+            }.apply {
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                textSize = 11.5f
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+            }
+        )
+        themeCard.addView(wpRow)
         parent.addView(themeCard, cardMargin())
 
         // --- B. Preferred Workflows Editor ---

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Code2, FileSpreadsheet, HelpCircle, Home, Moon, Settings, Smartphone, Sun } from 'lucide-react';
 import { ActivitySimulator } from './components/ActivitySimulator';
 import { BridgeSetup } from './components/BridgeSetup';
+import { CardDeckWallpaper } from './components/CardDeckWallpaper';
 import { FileReplay } from './components/FileReplay';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OnboardingModal } from './components/OnboardingModal';
@@ -171,6 +172,12 @@ export default function App() {
     }
   }, [simConfig]);
   const [localSimRunning, setLocalSimRunning] = useState(false);
+  const [replayRunning, setReplayRunning] = useState(false);
+  const [scriptRunning, setScriptRunning] = useState(false);
+  const [deckWallpaperEnabled, setDeckWallpaperEnabled] = useState<boolean>(() => {
+    return safeGetStorage('joker_deck_wallpaper_v1') !== '0';
+  });
+  const [deckWallpaperPreview, setDeckWallpaperPreview] = useState(false);
   const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
   const [trail, setTrail] = useState<Array<{ x: number; y: number }>>([{ x: 0.5, y: 0.5 }]);
   const [scrollOffset, setScrollOffset] = useState(0);
@@ -185,6 +192,7 @@ export default function App() {
   } | null>(null);
 
   const keyClearTimerRef = useRef<number | null>(null);
+  const scriptRunTimerRef = useRef<number | null>(null);
   const rippleIdRef = useRef(1);
   const eventIdRef = useRef(1);
 
@@ -193,6 +201,10 @@ export default function App() {
       if (keyClearTimerRef.current !== null) {
         window.clearTimeout(keyClearTimerRef.current);
         keyClearTimerRef.current = null;
+      }
+      if (scriptRunTimerRef.current !== null) {
+        window.clearTimeout(scriptRunTimerRef.current);
+        scriptRunTimerRef.current = null;
       }
     };
   }, []);
@@ -448,11 +460,33 @@ export default function App() {
       });
       if (ok) {
         pushEvent('script', 'state', `Sent to Windows bridge: ${script.title}`);
+        setScriptRunning(true);
+        if (scriptRunTimerRef.current !== null) {
+          window.clearTimeout(scriptRunTimerRef.current);
+        }
+        scriptRunTimerRef.current = window.setTimeout(() => {
+          setScriptRunning(false);
+        }, 16000);
       }
       return ok;
     },
     [send, pushEvent]
   );
+
+  const handleToggleDeckWallpaper = useCallback(() => {
+    setDeckWallpaperEnabled((prev) => {
+      const next = !prev;
+      safeSetStorage('joker_deck_wallpaper_v1', next ? '1' : '0');
+      if (!next) setDeckWallpaperPreview(false);
+      return next;
+    });
+  }, []);
+
+  const handleToggleDeckPreview = useCallback(() => {
+    setDeckWallpaperEnabled(true);
+    safeSetStorage('joker_deck_wallpaper_v1', '1');
+    setDeckWallpaperPreview((prev) => !prev);
+  }, []);
 
   const handleLocalCursorStep = useCallback(
     (
@@ -522,8 +556,16 @@ export default function App() {
     );
   }
 
+  const showDeckWallpaper =
+    deckWallpaperEnabled && (localSimRunning || replayRunning || scriptRunning || deckWallpaperPreview);
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#F3F5FB] text-[#0F172A] dark:bg-[#0A0E1A] dark:text-slate-100">
+    <div
+      data-deck-active={showDeckWallpaper ? 'true' : 'false'}
+      className="relative flex min-h-screen flex-col bg-[#F3F5FB] text-[#0F172A] dark:bg-[#0A0E1A] dark:text-slate-100"
+    >
+      <CardDeckWallpaper active={showDeckWallpaper} theme={theme} />
+
       {/* Strictly 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm dark:border-slate-800 dark:bg-[#131A2D]/95">
         <div className="jk-stripe h-[3px] w-full" aria-hidden="true" />
@@ -593,7 +635,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 pb-20 md:pb-0">
+      <main className="relative z-10 flex-1 pb-20 md:pb-0">
         {activeTab === 'simulator' && (
           <ActivitySimulator
             running={localSimRunning}
@@ -624,6 +666,7 @@ export default function App() {
             presence={presence}
             onSend={send}
             onGoToBridge={() => setActiveTab('bridge')}
+            onRunningChange={setReplayRunning}
           />
         )}
 
@@ -667,6 +710,10 @@ export default function App() {
             onOpenBridge={() => setActiveTab('bridge')}
             onOpenPair={() => setPairModalOpen(true)}
             onOpenTutorial={() => setOnboardingOpen(true)}
+            deckWallpaperEnabled={deckWallpaperEnabled}
+            deckWallpaperPreview={deckWallpaperPreview}
+            onToggleDeckWallpaper={handleToggleDeckWallpaper}
+            onToggleDeckPreview={handleToggleDeckPreview}
           />
         )}
 
@@ -718,7 +765,7 @@ export default function App() {
       </nav>
 
       {/* Footer with Install & Appearance Controls (hidden on mobile bottom-nav overlap) */}
-      <footer className="mt-12 hidden border-t border-slate-200 bg-white md:block dark:border-slate-800 dark:bg-[#131A2D]">
+      <footer className="relative z-10 mt-12 hidden border-t border-slate-200 bg-white/90 backdrop-blur-sm md:block dark:border-slate-800 dark:bg-[#131A2D]/90">
         <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-4 py-5 text-xs text-slate-500 sm:px-6 lg:px-8 dark:text-slate-400">
           <span>Joker · Local input simulator &amp; phone remote</span>
           <div className="flex flex-wrap items-center gap-3">

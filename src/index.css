@@ -135,3 +135,14 @@ html.dark[data-accent="emerald"] {
 .code-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.55);
 }
+
+[data-deck-active='true'] main .bg-white {
+  background-color: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(8px);
+}
+
+html.dark [data-deck-active='true'] main .dark\:bg-\[\#131A2D\],
+html.dark [data-deck-active='true'] main .dark\:bg-slate-900 {
+  background-color: rgba(19, 26, 45, 0.8);
+  backdrop-filter: blur(8px);
+}
