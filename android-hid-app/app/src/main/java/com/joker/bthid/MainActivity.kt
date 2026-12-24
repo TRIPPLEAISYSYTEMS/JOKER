@@ -3,28 +3,47 @@ package com.joker.bthid
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -32,31 +51,165 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
+
+    enum class AppTab(val glyph: String, val label: String) {
+        HOME("▶", "Home"),
+        REPLAY("⤒", "Replay"),
+        SCRIPTS("≡", "Scripts"),
+        REMOTE("⊞", "Remote"),
+        SETTINGS("⚙", "Settings")
+    }
+
+    enum class AccentTheme(
+        val id: String,
+        val label: String,
+        val primaryHex: String,
+        val secondaryHex: String,
+        val highlightHex: String
+    ) {
+        JOKER("joker", "Joker", "#8B5CF6", "#06B6D4", "#EC4899"),
+        CYAN("cyan", "Cyan", "#06B6D4", "#6366F1", "#10B981"),
+        CRIMSON("crimson", "Crimson", "#E11D48", "#F59E0B", "#8B5CF6"),
+        EMERALD("emerald", "Emerald", "#10B981", "#14B8A6", "#06B6D4");
+
+        companion object {
+            fun fromId(id: String?): AccentTheme = entries.firstOrNull { it.id == id } ?: JOKER
+        }
+    }
+
+    private data class Palette(
+        val bg: Int,
+        val card: Int,
+        val surface: Int,
+        val border: Int,
+        val text: Int,
+        val muted: Int,
+        val accent: Int,
+        val secondary: Int,
+        val highlight: Int,
+        val accentText: Int,
+        val codeBg: Int,
+        val danger: Int,
+        val dangerBorder: Int,
+        val ok: Int,
+        val warn: Int
+    )
 
     private var hidService: JokerHidService? = null
     private var bound = false
     private var workflowJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
-    private var dragLocked = false
-    private var activeMods = 0
-    private var typingWpm = 48
-    private var simulateTypos = true
+    // App chrome & theme state
+    private var activeTab: AppTab = AppTab.HOME
+    private var isDarkMode: Boolean = true
+    private var accentTheme: AccentTheme = AccentTheme.JOKER
+    private var keepScreenAwake: Boolean = true
+    private var askSafeTargetCheck: Boolean = true
+    private var lastStatusMessage: String = "Initializing Bluetooth..."
+    private var lastDiagnosticsText: String = "Waiting for Bluetooth HID events..."
+    private var scrollToBtOnSettings: Boolean = false
+
+    // Workflows & simulator state
+    private var workflows: List<WorkflowStore.PreferredWorkflow> = WorkflowStore.DEFAULTS
+    private var activeWorkflowId: String = "wf-excel"
+    private var simMode: String = "excel"
+    private var simIntervalMin: Int = 6
+    private var simIntervalMax: Int = 18
+    private var simDurationMin: Int = 0
+    private var simScrollBack: Boolean = true
+    private var simDeadZoneResting: Boolean = true
+    private var simSafeShortcuts: Boolean = true
+    private var simWorkHours: Boolean = false
+    private var typingWpm: Int = 48
+    private var simulateTypos: Boolean = true
+    private var lastSimStatus: String = "Ready — tap a workflow and hit Start."
+
+    // Timer & battery
+    private var workflowStartMs: Long = 0L
+    private var timerJob: Job? = null
+    private var batteryPct: Int = 100
+    private var batteryCharging: Boolean = false
+    private var batteryReceiverRegistered: Boolean = false
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null) return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            if (level >= 0 && scale > 0) {
+                batteryPct = (level * 100) / scale
+            }
+            batteryCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            updateTopTelemetry()
+        }
+    }
+
+    // Replay state
+    private var parsedFile: FileReplayEngine.ParsedFile? = FileReplayEngine.SAMPLE_EXCEL
+    private var selectedSheetName: String = "Orders"
+    private var replayColumnMode: Boolean = false
+    private var replayCountdownSec: Int = 5
+    private var replayProgressPct: Int = 0
+    private var lastReplayStatus: String = "Ready — place cursor on A1 in Excel during countdown."
+
+    // Scripts state
+    private var scriptCategoryFilter: String = "all"
+    private var selectedScriptId: String = "excel-live-edit"
+    private val scriptVarOverrides: MutableMap<String, MutableMap<String, String>> = HashMap()
+    private var lastScriptStatus: String = "Choose a script to type over Bluetooth or share."
+
+    // Remote state
+    private var dragLocked: Boolean = false
+    private var activeMods: Int = 0
+    private var liveTypingMode: Boolean = false
     private var lastPadX = 0f
     private var lastPadY = 0f
     private var padDownTime = 0L
     private var padMoved = 0f
 
-    private lateinit var statusView: TextView
-    private lateinit var workflowStatusView: TextView
+    // Bluetooth state
+    private var selectedDeviceAddress: String? = null
+
+    // Dynamic view refs
+    private var btBadgeView: TextView? = null
+    private var telemetryView: TextView? = null
+    private var headerPanicBtn: Button? = null
+    private var simStatusView: TextView? = null
+    private var pauseBtnRef: Button? = null
+    private var replayStatusView: TextView? = null
+    private var replayProgressBar: ProgressBar? = null
+    private var scriptStatusView: TextView? = null
+    private var diagnosticsView: TextView? = null
+    private var deviceListContainer: LinearLayout? = null
+    private var selectedTargetView: TextView? = null
+    private var btSectionAnchor: View? = null
+    private var contentContainer: LinearLayout? = null
+    private var navGlyphs: MutableMap<AppTab, TextView> = HashMap()
+    private var navLabels: MutableMap<AppTab, TextView> = HashMap()
+    private var navIndicators: MutableMap<AppTab, View> = HashMap()
+    private var rootScroll: ScrollView? = null
+
+    private val prefs by lazy { getSharedPreferences("joker_bt_prefs", Context.MODE_PRIVATE) }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         startAndBindHidService()
+        refreshPairedDevicesUi()
+    }
+
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            loadUploadedFileOnPhone(uri)
+        }
     }
 
     private val connection = object : ServiceConnection {
@@ -64,30 +217,375 @@ class MainActivity : AppCompatActivity() {
             hidService = (service as JokerHidService.LocalBinder).getService()
             bound = true
             hidService?.setStatusListener { msg, _ ->
-                runOnUiThread { statusView.text = msg }
+                runOnUiThread {
+                    lastStatusMessage = msg
+                    updateHeaderBtBadge()
+                    if (activeTab == AppTab.SETTINGS) refreshPairedDevicesUi()
+                }
             }
+            hidService?.setLogListener { logText ->
+                runOnUiThread {
+                    lastDiagnosticsText = logText
+                    diagnosticsView?.text = logText
+                }
+            }
+            hidService?.ensureHidInitialized()
+            updateHeaderBtBadge()
+            if (activeTab == AppTab.SETTINGS) refreshPairedDevicesUi()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             bound = false
             hidService = null
+            updateHeaderBtBadge()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(buildUi())
+        loadPreferences()
+        applyScreenWakeLock()
+        rebuildShell()
         requestBluetoothPermissions()
+    }
+
+    private fun loadPreferences() {
+        selectedDeviceAddress = prefs.getString("selected_bt_address", null)
+        isDarkMode = prefs.getBoolean("dark_mode", true)
+        accentTheme = AccentTheme.fromId(prefs.getString("accent_theme", AccentTheme.JOKER.id))
+        keepScreenAwake = prefs.getBoolean("keep_screen_awake", true)
+        askSafeTargetCheck = prefs.getBoolean("ask_safe_target", true)
+        typingWpm = prefs.getInt("default_wpm", 48).coerceIn(22, 110)
+        simIntervalMin = prefs.getInt("default_int_min", 6)
+        simIntervalMax = prefs.getInt("default_int_max", 18)
+        simDurationMin = prefs.getInt("default_duration", 0)
+        simulateTypos = prefs.getBoolean("default_typos", true)
+        simScrollBack = prefs.getBoolean("default_scroll", true)
+        simDeadZoneResting = prefs.getBoolean("default_deadzone", true)
+        simSafeShortcuts = prefs.getBoolean("default_shortcuts", true)
+        simWorkHours = prefs.getBoolean("default_workhours", false)
+        workflows = WorkflowStore.loadAll(this)
+        val savedWfId = prefs.getString("active_workflow_id", null)
+        val chosen = workflows.firstOrNull { it.id == savedWfId } ?: workflows.first()
+        activeWorkflowId = chosen.id
+        applyWorkflowFields(chosen, save = false)
+    }
+
+    private fun saveDefaultSimPrefs() {
+        prefs.edit()
+            .putInt("default_wpm", typingWpm)
+            .putInt("default_int_min", simIntervalMin)
+            .putInt("default_int_max", simIntervalMax)
+            .putInt("default_duration", simDurationMin)
+            .putBoolean("default_typos", simulateTypos)
+            .putBoolean("default_scroll", simScrollBack)
+            .putBoolean("default_deadzone", simDeadZoneResting)
+            .putBoolean("default_shortcuts", simSafeShortcuts)
+            .putBoolean("default_workhours", simWorkHours)
+            .apply()
+    }
+
+    private fun applyWorkflowFields(wf: WorkflowStore.PreferredWorkflow, save: Boolean = true) {
+        activeWorkflowId = wf.id
+        simMode = wf.mode
+        simIntervalMin = wf.intervalMinSec
+        simIntervalMax = wf.intervalMaxSec
+        simDurationMin = wf.durationMinutes
+        typingWpm = wf.typingWpm
+        simulateTypos = wf.simulateTypos
+        simScrollBack = wf.scrollBack
+        simDeadZoneResting = wf.deadZoneResting
+        simSafeShortcuts = wf.safeShortcuts
+        simWorkHours = wf.workHoursEnabled
+        if (save) {
+            prefs.edit().putString("active_workflow_id", wf.id).apply()
+            saveDefaultSimPrefs()
+        }
+    }
+
+    private fun activeWorkflow(): WorkflowStore.PreferredWorkflow =
+        workflows.firstOrNull { it.id == activeWorkflowId } ?: workflows.first()
+
+    override fun onResume() {
+        super.onResume()
+        if (!batteryReceiverRegistered) {
+            try {
+                registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                batteryReceiverRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
+        hidService?.ensureHidInitialized()
+        updateTopTelemetry()
+        updateHeaderBtBadge()
+        if (activeTab == AppTab.SETTINGS) refreshPairedDevicesUi()
+    }
+
+    override fun onPause() {
+        if (batteryReceiverRegistered) {
+            try {
+                unregisterReceiver(batteryReceiver)
+            } catch (_: Throwable) {
+            }
+            batteryReceiverRegistered = false
+        }
+        super.onPause()
     }
 
     override fun onDestroy() {
         workflowJob?.cancel()
+        timerJob?.cancel()
         scope.cancel()
         if (bound) {
             unbindService(connection)
             bound = false
         }
         super.onDestroy()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun safeColor(hex: String, fallback: Int): Int = try {
+        Color.parseColor(hex)
+    } catch (_: Throwable) {
+        fallback
+    }
+
+    private fun palette(): Palette {
+        val pri = Color.parseColor(accentTheme.primaryHex)
+        val sec = Color.parseColor(accentTheme.secondaryHex)
+        val hi = Color.parseColor(accentTheme.highlightHex)
+        return if (isDarkMode) {
+            Palette(
+                bg = Color.parseColor("#0A0E1A"),
+                card = Color.parseColor("#131A2D"),
+                surface = Color.parseColor("#1B243B"),
+                border = Color.parseColor("#2A3552"),
+                text = Color.parseColor("#F8FAFC"),
+                muted = Color.parseColor("#94A3B8"),
+                accent = pri,
+                secondary = sec,
+                highlight = hi,
+                accentText = sec,
+                codeBg = Color.parseColor("#070B14"),
+                danger = Color.parseColor("#BE123C"),
+                dangerBorder = Color.parseColor("#FB7185"),
+                ok = Color.parseColor("#10B981"),
+                warn = Color.parseColor("#F59E0B")
+            )
+        } else {
+            Palette(
+                bg = Color.parseColor("#F3F5FB"),
+                card = Color.parseColor("#FFFFFF"),
+                surface = Color.parseColor("#E9EEF8"),
+                border = Color.parseColor("#D1D9EA"),
+                text = Color.parseColor("#0F172A"),
+                muted = Color.parseColor("#475569"),
+                accent = pri,
+                secondary = sec,
+                highlight = hi,
+                accentText = pri,
+                codeBg = Color.parseColor("#0F172A"),
+                danger = Color.parseColor("#BE123C"),
+                dangerBorder = Color.parseColor("#E11D48"),
+                ok = Color.parseColor("#059669"),
+                warn = Color.parseColor("#D97706")
+            )
+        }
+    }
+
+    private fun rounded(color: Int, stroke: Int = Color.TRANSPARENT, radius: Float = 28f, strokeWidth: Int = 2): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radius
+            if (stroke != Color.TRANSPARENT) setStroke(strokeWidth, stroke)
+        }
+
+    private fun gradientCard(startColor: Int, endColor: Int, radius: Float = 36f): GradientDrawable =
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(startColor, endColor)).apply {
+            cornerRadius = radius
+        }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun makeBtn(
+        label: String,
+        bgColor: Int,
+        textColor: Int,
+        strokeColor: Int = Color.TRANSPARENT,
+        radius: Float = 24f,
+        onClick: () -> Unit
+    ): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 12.5f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(textColor)
+        background = rounded(bgColor, strokeColor, radius)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        minHeight = dp(44)
+        minimumHeight = dp(44)
+        setOnClickListener { onClick() }
+    }
+
+    private fun makeCard(p: Palette): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(p.card, p.border, 32f, 2)
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+    }
+
+    private fun cardMargin(bottomDp: Int = 14): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(bottomDp)
+        }
+
+    private fun sectionHeader(title: String, subtitle: String, color: Int, p: Palette): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(4), dp(2), dp(10))
+            val titleRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val dot = View(this@MainActivity).apply {
+                background = rounded(color, Color.TRANSPARENT, 99f)
+            }
+            titleRow.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+            titleRow.addView(TextView(this@MainActivity).apply {
+                text = title
+                textSize = 16f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(p.text)
+            })
+            addView(titleRow)
+            if (subtitle.isNotBlank()) {
+                addView(TextView(this@MainActivity).apply {
+                    text = subtitle
+                    textSize = 12f
+                    setTextColor(p.muted)
+                    setPadding(dp(18), dp(2), 0, 0)
+                })
+            }
+        }
+
+    private fun startWorkflowTimer() {
+        workflowStartMs = System.currentTimeMillis()
+        timerJob?.cancel()
+        timerJob = scope.launch {
+            while (workflowJob?.isActive == true) {
+                updateTopTelemetry()
+                delay(1000L)
+            }
+            updateTopTelemetry()
+        }
+        updateTopTelemetry()
+    }
+
+    private fun panicStopAll() {
+        workflowJob?.cancel()
+        workflowJob = null
+        timerJob?.cancel()
+        timerJob = null
+        hidService?.setPaused(false)
+        workflowStartMs = 0L
+        lastSimStatus = "Stopped — all Bluetooth input halted."
+        lastReplayStatus = "Stopped."
+        lastScriptStatus = "Stopped."
+        simStatusView?.text = lastSimStatus
+        replayStatusView?.text = lastReplayStatus
+        scriptStatusView?.text = lastScriptStatus
+        pauseBtnRef?.text = "Pause"
+        updateTopTelemetry()
+    }
+
+    private fun updateHeaderBtBadge() {
+        val tv = btBadgeView ?: return
+        val p = palette()
+        val connected = hidService?.isConnected() == true
+        tv.text = when {
+            connected -> "PC Connected"
+            lastStatusMessage.contains("Connecting", true) -> "Connecting..."
+            else -> "BT: Tap to setup"
+        }
+        tv.setTextColor(if (connected) p.ok else p.warn)
+    }
+
+    private fun updateTopTelemetry() {
+        val tv = telemetryView ?: return
+        val p = palette()
+        val running = workflowJob?.isActive == true
+        val paused = hidService?.isPaused() == true
+        val elapsedStr = if (running && workflowStartMs > 0L) {
+            val sec = ((System.currentTimeMillis() - workflowStartMs) / 1000L).coerceAtLeast(0L)
+            String.format(" · %02d:%02d%s", sec / 60L, sec % 60L, if (paused) " PAUSED" else "")
+        } else {
+            ""
+        }
+        val lowBat = batteryPct < 25 && !batteryCharging
+        val chg = if (batteryCharging) "+" else ""
+        tv.text = "${batteryPct}%$chg${if (lowBat) " LOW" else ""}$elapsedStr"
+        tv.setTextColor(if (lowBat) p.warn else p.muted)
+        headerPanicBtn?.visibility = if (running) View.VISIBLE else View.GONE
+    }
+
+    private fun confirmSafeTargetAndRun(routineName: String, onConfirmed: () -> Unit) {
+        if (!askSafeTargetCheck) {
+            onConfirmed()
+            return
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+        }
+        val check1 = CheckBox(this).apply {
+            text = "Safe PC window is focused (not a terminal or delete dialog)"
+            textSize = 13f
+        }
+        val check2 = CheckBox(this).apply {
+            text = "Ready to run (I can tap STOP in the top bar anytime)"
+            textSize = 13f
+        }
+        layout.addView(check1)
+        layout.addView(check2)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Quick Safety Check — $routineName")
+            .setView(layout)
+            .setPositiveButton("Start Now", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        dialog.setOnShowListener {
+            val startBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            startBtn.isEnabled = false
+            val listener = { _: View, _: Boolean ->
+                startBtn.isEnabled = check1.isChecked && check2.isChecked
+            }
+            check1.setOnCheckedChangeListener { v, b -> listener(v, b) }
+            check2.setOnCheckedChangeListener { v, b -> listener(v, b) }
+            startBtn.setOnClickListener {
+                dialog.dismiss()
+                onConfirmed()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun applyScreenWakeLock() {
+        if (keepScreenAwake) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun hasBluetoothConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 
     private fun requestBluetoothPermissions() {
@@ -113,83 +611,901 @@ class MainActivity : AppCompatActivity() {
         bindService(intent, connection, Context.BIND_AUTO_CREATE)
     }
 
-    @SuppressLint("MissingPermission", "ClickableViewAccessibility")
-    private fun buildUi(): View {
-        val bgDark = Color.parseColor("#070D17")
-        val cardBg = Color.parseColor("#0F172A")
-        val padBg = Color.parseColor("#0B1220")
-        val teal = Color.parseColor("#0F766E")
-        val slateBorder = Color.parseColor("#1E293B")
-        val textPrimary = Color.parseColor("#F1F5F9")
-        val textMuted = Color.parseColor("#94A3B8")
+    private fun copyText(label: String, value: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+        Toast.makeText(this, "Copied $label", Toast.LENGTH_SHORT).show()
+    }
 
-        fun rounded(color: Int, stroke: Int = Color.TRANSPARENT, radius: Float = 28f): GradientDrawable =
-            GradientDrawable().apply {
-                setColor(color)
-                cornerRadius = radius
-                if (stroke != Color.TRANSPARENT) setStroke(2, stroke)
-            }
+    private fun shareText(title: String, body: String) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        startActivity(Intent.createChooser(send, "Share $title"))
+    }
 
-        fun makeBtn(label: String, color: Int = cardBg, textColor: Int = textPrimary, onClick: () -> Unit): Button =
-            Button(this).apply {
-                text = label
-                isAllCaps = false
-                setTextColor(textColor)
-                background = rounded(color, slateBorder, 22f)
-                setPadding(24, 18, 24, 18)
-                setOnClickListener { onClick() }
-            }
+    private fun openBluetoothSettingsSection() {
+        scrollToBtOnSettings = true
+        activeTab = AppTab.SETTINGS
+        renderActiveTab()
+    }
 
-        val root = ScrollView(this).apply {
-            setBackgroundColor(bgDark)
-            isFillViewport = true
+    // ============================== SHELL: COMPACT TOP BAR + BOTTOM NAV ==============================
+    private fun rebuildShell() {
+        val p = palette()
+        navGlyphs.clear()
+        navLabels.clear()
+        navIndicators.clear()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            window.statusBarColor = p.card
+            window.navigationBarColor = p.card
         }
 
-        val col = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 48, 40, 64)
+            setBackgroundColor(p.bg)
         }
 
-        // Header
-        col.addView(TextView(this).apply {
-            text = "Joker BT"
-            textSize = 24f
-            setTextColor(textPrimary)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        // Accent rainbow hairline across top edge for vibrant Joker identity
+        val stripe = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(p.accent, p.secondary, p.highlight)
+            )
+        }
+        root.addView(stripe, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)))
+
+        // Compact 1-row Top Bar
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(p.card)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_foreground)
+            background = rounded(Color.parseColor("#070D17"), withAlpha(p.accent, 140), 22f, 2)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            setOnClickListener {
+                activeTab = AppTab.HOME
+                renderActiveTab()
+            }
+        }
+        header.addView(logo, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) })
+
+        val brandCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnClickListener { openBluetoothSettingsSection() }
+        }
+        brandCol.addView(TextView(this).apply {
+            text = "Joker"
+            textSize = 19f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+        val subRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btBadgeView = TextView(this).apply {
+            text = "BT: Tap to setup"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.warn)
+        }
+        subRow.addView(btBadgeView)
+        telemetryView = TextView(this).apply {
+            text = " · ${batteryPct}%"
+            textSize = 11f
+            setTextColor(p.muted)
+            setPadding(dp(6), 0, 0, 0)
+        }
+        subRow.addView(telemetryView)
+        brandCol.addView(subRow)
+        header.addView(brandCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        headerPanicBtn = makeBtn("STOP", p.danger, Color.WHITE, p.dangerBorder, 20f) {
+            panicStopAll()
+        }.apply {
+            minHeight = dp(36)
+            minimumHeight = dp(36)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            visibility = if (workflowJob?.isActive == true) View.VISIBLE else View.GONE
+        }
+        header.addView(headerPanicBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        root.addView(header)
+        root.addView(View(this).apply { setBackgroundColor(p.border) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+
+        updateHeaderBtBadge()
+        updateTopTelemetry()
+
+        // Scrollable Content Area
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(p.bg)
+        }
+        rootScroll = scroll
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(24))
+        }
+        contentContainer = body
+        scroll.addView(body)
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Native Fixed Bottom Navigation Bar
+        root.addView(View(this).apply { setBackgroundColor(p.border) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        val navBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(p.card)
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+        }
+        for (tab in AppTab.entries) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumHeight = dp(52)
+                setPadding(dp(2), dp(4), dp(2), dp(2))
+                setOnClickListener {
+                    activeTab = tab
+                    renderActiveTab()
+                }
+            }
+            val indicator = View(this).apply {
+                background = rounded(Color.TRANSPARENT, Color.TRANSPARENT, 99f)
+            }
+            item.addView(indicator, LinearLayout.LayoutParams(dp(28), dp(3)).apply { bottomMargin = dp(4) })
+            val glyph = TextView(this).apply {
+                text = tab.glyph
+                textSize = 18f
+                gravity = Gravity.CENTER
+            }
+            val label = TextView(this).apply {
+                text = tab.label
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+            }
+            item.addView(glyph)
+            item.addView(label)
+            navIndicators[tab] = indicator
+            navGlyphs[tab] = glyph
+            navLabels[tab] = label
+            navBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        root.addView(navBar)
+
+        setContentView(root)
+        renderActiveTab()
+    }
+
+    private fun renderActiveTab() {
+        val p = palette()
+        val container = contentContainer ?: return
+        container.removeAllViews()
+
+        simStatusView = null
+        pauseBtnRef = null
+        replayStatusView = null
+        replayProgressBar = null
+        scriptStatusView = null
+        diagnosticsView = null
+        deviceListContainer = null
+        selectedTargetView = null
+        btSectionAnchor = null
+
+        for (tab in AppTab.entries) {
+            val active = tab == activeTab
+            val color = if (active) p.accent else p.muted
+            navGlyphs[tab]?.setTextColor(color)
+            navLabels[tab]?.setTextColor(color)
+            navIndicators[tab]?.background = rounded(
+                if (active) p.accent else Color.TRANSPARENT,
+                Color.TRANSPARENT,
+                99f
+            )
+        }
+
+        when (activeTab) {
+            AppTab.HOME -> buildHomeTab(container, p)
+            AppTab.REPLAY -> buildReplayTab(container, p)
+            AppTab.SCRIPTS -> buildScriptsTab(container, p)
+            AppTab.REMOTE -> buildRemoteTab(container, p)
+            AppTab.SETTINGS -> buildSettingsTab(container, p)
+        }
+
+        if (scrollToBtOnSettings && activeTab == AppTab.SETTINGS) {
+            scrollToBtOnSettings = false
+            rootScroll?.post {
+                val anchor = btSectionAnchor
+                if (anchor != null) {
+                    rootScroll?.smoothScrollTo(0, anchor.top)
+                }
+            }
+        } else {
+            rootScroll?.post { rootScroll?.scrollTo(0, 0) }
+        }
+    }
+
+    // ============================== 1. HOME (SIMPLE RUNNER) ==============================
+    private fun buildHomeTab(parent: LinearLayout, p: Palette) {
+        val wf = activeWorkflow()
+        val wfColor = safeColor(wf.colorHex, p.accent)
+        val running = workflowJob?.isActive == true
+
+        // Vibrant Hero Action Card
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = gradientCard(wfColor, Color.parseColor(if (isDarkMode) "#1E1B4B" else "#312E81"), 36f)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        hero.addView(TextView(this).apply {
+            text = if (running) "ACTIVE SESSION" else "READY TO RUN"
+            textSize = 10.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            letterSpacing = 0.08f
+        })
+        hero.addView(TextView(this).apply {
+            text = wf.name
+            textSize = 23f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(2), 0, dp(4))
+        })
+        hero.addView(TextView(this).apply {
+            text = wf.summary()
+            textSize = 12f
+            setTextColor(Color.parseColor("#E2E8F0"))
         })
 
-        statusView = TextView(this).apply {
-            text = "Initializing Bluetooth HID mouse & keyboard..."
-            textSize = 13f
-            setTextColor(Color.parseColor("#5EEAD4"))
-            setPadding(0, 6, 0, 20)
+        val statusTv = TextView(this).apply {
+            text = lastSimStatus
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#CCFBF1"))
+            background = rounded(Color.parseColor("#55000000"), Color.TRANSPARENT, 18f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
-        col.addView(statusView)
+        simStatusView = statusTv
+        hero.addView(statusTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
 
-        // Pair / Connect Buttons
-        val pairRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val discoverBtn = makeBtn("Pair Laptop (Discoverable)", teal) {
-            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actionRow.addView(
+            makeBtn("Start", Color.WHITE, Color.parseColor("#0F172A"), Color.TRANSPARENT, 22f) {
+                startActiveWorkflow()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(8) }
+        )
+        val pauseBtn = makeBtn(
+            if (hidService?.isPaused() == true) "Resume" else "Pause",
+            Color.parseColor("#44FFFFFF"),
+            Color.WHITE,
+            Color.parseColor("#66FFFFFF"),
+            22f
+        ) {
+            val svc = hidService ?: return@makeBtn
+            val nowPaused = svc.togglePause()
+            pauseBtnRef?.text = if (nowPaused) "Resume" else "Pause"
+            lastSimStatus = if (nowPaused) "Paused — tap Resume anytime." else "Resumed."
+            simStatusView?.text = lastSimStatus
+            updateTopTelemetry()
+        }
+        pauseBtnRef = pauseBtn
+        actionRow.addView(
+            pauseBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply { marginEnd = dp(8) }
+        )
+        actionRow.addView(
+            makeBtn("Stop", p.danger, Color.WHITE, p.dangerBorder, 22f) {
+                panicStopAll()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f)
+        )
+        hero.addView(actionRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
+        parent.addView(hero, cardMargin(14))
+
+        // Quick Bluetooth banner when not connected
+        if (hidService?.isConnected() != true) {
+            val btBanner = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(withAlpha(p.warn, 28), withAlpha(p.warn, 110), 26f, 2)
+                setPadding(dp(14), dp(10), dp(12), dp(10))
+                setOnClickListener { openBluetoothSettingsSection() }
             }
-            startActivity(intent)
+            val txt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            txt.addView(TextView(this).apply {
+                text = "Laptop not connected yet"
+                textSize = 13f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(p.text)
+            })
+            txt.addView(TextView(this).apply {
+                text = "Tap Connect to pick your paired PC"
+                textSize = 11.5f
+                setTextColor(p.muted)
+            })
+            btBanner.addView(txt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            btBanner.addView(makeBtn("Connect", p.warn, Color.parseColor("#0F172A"), Color.TRANSPARENT, 18f) {
+                openBluetoothSettingsSection()
+            }.apply {
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+            })
+            parent.addView(btBanner, cardMargin(14))
         }
-        val connectBtn = makeBtn("Connect", cardBg) {
-            val ok = hidService?.connectToBondedLaptop() == true
-            statusView.text = if (ok) "Connecting to paired laptop..." else "Pair your laptop in Bluetooth settings first"
-        }
-        pairRow.addView(discoverBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = 12 })
-        pairRow.addView(connectBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f))
-        col.addView(pairRow)
 
-        // Touch Trackpad
+        // Preferred Workflows 2-Column Picker
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(4), dp(2), dp(8))
+        }
+        headerRow.addView(TextView(this).apply {
+            text = "Preferred Workflows"
+            textSize = 15.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(TextView(this).apply {
+            text = "+ Edit / Add"
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.accent)
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+            setOnClickListener {
+                activeTab = AppTab.SETTINGS
+                renderActiveTab()
+            }
+        })
+        parent.addView(headerRow)
+
+        for (chunk in workflows.chunked(2)) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            chunk.forEachIndexed { idx, item ->
+                val isSelected = item.id == activeWorkflowId
+                val itemColor = safeColor(item.colorHex, p.accent)
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(
+                        if (isSelected) withAlpha(itemColor, 36) else p.card,
+                        if (isSelected) itemColor else p.border,
+                        28f,
+                        if (isSelected) 4 else 2
+                    )
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                    minimumHeight = dp(86)
+                    setOnClickListener {
+                        applyWorkflowFields(item, save = true)
+                        lastSimStatus = "Selected '${item.name}' — tap Start when ready."
+                        renderActiveTab()
+                    }
+                }
+                val top = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val dot = View(this).apply {
+                    background = rounded(itemColor, Color.TRANSPARENT, 99f)
+                }
+                top.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+                top.addView(TextView(this).apply {
+                    text = item.modeLabel()
+                    textSize = 10.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(itemColor)
+                })
+                tile.addView(top)
+                tile.addView(TextView(this).apply {
+                    text = item.name
+                    textSize = 14f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(p.text)
+                    setPadding(0, dp(6), 0, dp(2))
+                })
+                tile.addView(TextView(this).apply {
+                    text = "${item.typingWpm} WPM · ${item.intervalMinSec}-${item.intervalMaxSec}s"
+                    textSize = 11f
+                    setTextColor(p.muted)
+                })
+                row.addView(tile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (idx == 0 && chunk.size == 2) marginEnd = dp(10)
+                })
+            }
+            if (chunk.size == 1) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            }
+            parent.addView(row, cardMargin(10))
+        }
+
+        // Quick shortcuts row to Replay & Scripts
+        val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        quickRow.addView(
+            makeBtn("Upload Excel / .ps1", withAlpha(p.secondary, 36), p.text, withAlpha(p.secondary, 120), 22f) {
+                activeTab = AppTab.REPLAY
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        quickRow.addView(
+            makeBtn("Open Trackpad", withAlpha(p.highlight, 36), p.text, withAlpha(p.highlight, 120), 22f) {
+                activeTab = AppTab.REMOTE
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        parent.addView(quickRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+    }
+
+    private fun startActiveWorkflow() {
+        val svc = hidService ?: return
+        if (!svc.isConnected()) {
+            lastSimStatus = "Connect your PC in Settings -> Bluetooth first."
+            simStatusView?.text = lastSimStatus
+            return
+        }
+        val wf = activeWorkflow()
+        confirmSafeTargetAndRun(wf.name) {
+            val cfg = HumanWorkflows.SimulatorConfig(
+                mode = simMode,
+                intervalMinSec = simIntervalMin,
+                intervalMaxSec = simIntervalMax,
+                durationMinutes = simDurationMin,
+                typingWpm = typingWpm,
+                simulateTypos = simulateTypos,
+                scrollBack = simScrollBack,
+                allowDeadZoneResting = simDeadZoneResting,
+                allowSafeShortcuts = simSafeShortcuts,
+                workHoursEnabled = simWorkHours
+            )
+            svc.setPaused(false)
+            workflowJob?.cancel()
+            lastSimStatus = "Running '${wf.name}' at $typingWpm WPM..."
+            simStatusView?.text = lastSimStatus
+            pauseBtnRef?.text = "Pause"
+            workflowJob = scope.launch(Dispatchers.IO) {
+                HumanWorkflows.runSimulator(svc, cfg) { step ->
+                    runOnUiThread {
+                        lastSimStatus = step
+                        simStatusView?.text = step
+                    }
+                }
+            }
+            startWorkflowTimer()
+        }
+    }
+
+    // ============================== 2. FILE REPLAY ==============================
+    private fun buildReplayTab(parent: LinearLayout, p: Palette) {
+        parent.addView(sectionHeader("File Replay", "Upload .xlsx, .csv, .ps1, .bat, or .txt to type cell-by-cell on your PC.", p.secondary, p))
+
+        val card = makeCard(p)
+        val uploadRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        uploadRow.addView(
+            makeBtn("Upload File", p.accent, Color.WHITE, Color.TRANSPARENT, 22f) {
+                filePickerLauncher.launch(arrayOf("*/*"))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(6) }
+        )
+        uploadRow.addView(
+            makeBtn("Sample Excel", p.surface, p.text, p.border, 22f) {
+                parsedFile = FileReplayEngine.SAMPLE_EXCEL
+                selectedSheetName = FileReplayEngine.SAMPLE_EXCEL.firstSheetName()
+                replayColumnMode = false
+                replayProgressPct = 0
+                lastReplayStatus = "Loaded sample Excel workbook."
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        uploadRow.addView(
+            makeBtn("Sample .ps1", p.surface, p.text, p.border, 22f) {
+                parsedFile = FileReplayEngine.SAMPLE_PS
+                selectedSheetName = FileReplayEngine.SAMPLE_PS.firstSheetName()
+                replayColumnMode = true
+                replayProgressPct = 0
+                lastReplayStatus = "Loaded sample PowerShell script."
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f)
+        )
+        card.addView(uploadRow)
+
+        val pf = parsedFile
+        if (pf != null) {
+            val rows = pf.rowsFor(selectedSheetName)
+            val cols = if (replayColumnMode) 1 else (rows.maxOfOrNull { it.size } ?: 1)
+            val chars = FileReplayEngine.countChars(rows)
+            val estSec = FileReplayEngine.estimateSeconds(rows, typingWpm, simulateTypos)
+            val estStr = if (estSec < 60) "${estSec}s" else "${estSec / 60}m ${estSec % 60}s"
+
+            card.addView(TextView(this).apply {
+                text = "${pf.fileName} · $selectedSheetName\n${rows.size} rows · $cols col${if (cols == 1) "" else "s"} · $chars chars · ~$estStr"
+                textSize = 12f
+                setTextColor(p.text)
+                background = rounded(p.surface, p.border, 20f)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+
+            if (pf.sheetOrder.size > 1) {
+                val spinner = Spinner(this).apply {
+                    background = rounded(p.surface, p.border, 16f)
+                    adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, pf.sheetOrder)
+                    setSelection(pf.sheetOrder.indexOf(selectedSheetName).coerceAtLeast(0))
+                    onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                        override fun onItemSelected(parentView: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                            val chosen = pf.sheetOrder.getOrNull(pos) ?: return
+                            if (chosen != selectedSheetName) {
+                                selectedSheetName = chosen
+                                renderActiveTab()
+                            }
+                        }
+                        override fun onNothingSelected(parentView: AdapterView<*>?) {}
+                    }
+                }
+                card.addView(spinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            }
+
+            val previewText = rows.take(6).mapIndexed { i, r ->
+                "${i + 1}: ${r.joinToString(" | ").take(64)}"
+            }.joinToString("\n")
+            card.addView(TextView(this).apply {
+                text = previewText
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(Color.parseColor("#E2E8F0"))
+                background = rounded(p.codeBg, p.border, 20f)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+
+        val optRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        optRow.addView(
+            makeBtn(if (replayColumnMode) "Column (Enter)" else "Grid (Tab+Enter)", p.surface, p.text, p.border, 20f) {
+                replayColumnMode = !replayColumnMode
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f).apply { marginEnd = dp(8) }
+        )
+        optRow.addView(
+            makeBtn("Wait: ${replayCountdownSec}s", p.surface, p.text, p.border, 20f) {
+                replayCountdownSec = when (replayCountdownSec) {
+                    3 -> 5
+                    5 -> 8
+                    8 -> 10
+                    else -> 3
+                }
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+        )
+        card.addView(optRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = replayProgressPct
+        }
+        replayProgressBar = pb
+        card.addView(pb, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        val rStatus = TextView(this).apply {
+            text = lastReplayStatus
+            textSize = 11.5f
+            setTextColor(p.accentText)
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        replayStatusView = rStatus
+        card.addView(rStatus)
+
+        val runRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        runRow.addView(
+            makeBtn("Start Typing", p.accent, Color.WHITE, Color.TRANSPARENT, 22f) {
+                val svc = hidService ?: return@makeBtn
+                val file = parsedFile ?: return@makeBtn
+                if (!svc.isConnected()) {
+                    lastReplayStatus = "Connect your PC in Settings -> Bluetooth first."
+                    replayStatusView?.text = lastReplayStatus
+                    return@makeBtn
+                }
+                val rows = file.rowsFor(selectedSheetName)
+                replayProgressPct = 0
+                replayProgressBar?.progress = 0
+                workflowJob?.cancel()
+                workflowJob = scope.launch(Dispatchers.IO) {
+                    svc.replayRowsToLaptop(rows, replayColumnMode, typingWpm, simulateTypos, replayCountdownSec) { msg ->
+                        runOnUiThread {
+                            lastReplayStatus = msg
+                            replayStatusView?.text = msg
+                            Regex("(\\d+)%").find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { pct ->
+                                replayProgressPct = pct
+                                replayProgressBar?.progress = pct
+                            }
+                            if (msg.startsWith("Done!")) {
+                                replayProgressPct = 100
+                                replayProgressBar?.progress = 100
+                            }
+                        }
+                    }
+                }
+                startWorkflowTimer()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply { marginEnd = dp(8) }
+        )
+        runRow.addView(
+            makeBtn("Stop", p.danger, Color.WHITE, p.dangerBorder, 22f) {
+                panicStopAll()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+        )
+        card.addView(runRow)
+        parent.addView(card, cardMargin())
+    }
+
+    // ============================== 3. SCRIPTS ==============================
+    private fun buildScriptsTab(parent: LinearLayout, p: Palette) {
+        parent.addView(sectionHeader("Scripts", "Built-in and custom Excel, PowerShell, and CMD helpers.", p.warn, p))
+
+        val allScripts = ScriptLibrary.loadCustomScripts(this) + ScriptLibrary.BUILT_IN
+        val filtered = if (scriptCategoryFilter == "all") allScripts else allScripts.filter { it.category == scriptCategoryFilter }
+        val selected = allScripts.firstOrNull { it.id == selectedScriptId } ?: filtered.firstOrNull() ?: ScriptLibrary.BUILT_IN.first()
+
+        val listCard = makeCard(p)
+        val filterScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        listOf("all" to "All", "excel" to "Excel", "powershell" to "PS", "cmd" to "CMD", "maintenance" to "System", "custom" to "Custom")
+            .forEach { (key, label) ->
+                val active = scriptCategoryFilter == key
+                filterRow.addView(
+                    makeBtn(label, if (active) p.accent else p.surface, if (active) Color.WHITE else p.text, if (active) p.accent else p.border, 20f) {
+                        scriptCategoryFilter = key
+                        renderActiveTab()
+                    }.apply {
+                        minHeight = dp(38)
+                        minimumHeight = dp(38)
+                        setPadding(dp(12), dp(6), dp(12), dp(6))
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(6)
+                    }
+                )
+            }
+        filterScroll.addView(filterRow)
+        listCard.addView(filterScroll)
+
+        if (filtered.isEmpty()) {
+            listCard.addView(TextView(this).apply {
+                text = "No scripts here yet. Add a custom script below."
+                textSize = 12f
+                setTextColor(p.muted)
+            })
+        } else {
+            for (item in filtered) {
+                val isSel = item.id == selected.id
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(
+                        if (isSel) withAlpha(p.accent, 38) else p.surface,
+                        if (isSel) p.accent else p.border,
+                        20f,
+                        if (isSel) 3 else 1
+                    )
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setOnClickListener {
+                        selectedScriptId = item.id
+                        renderActiveTab()
+                    }
+                }
+                row.addView(TextView(this).apply {
+                    text = "${item.title} · ${item.language.uppercase()}"
+                    textSize = 13f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(p.text)
+                })
+                row.addView(TextView(this).apply {
+                    text = item.summary
+                    textSize = 11f
+                    setTextColor(p.muted)
+                })
+                listCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            }
+        }
+        parent.addView(listCard, cardMargin())
+
+        val detailCard = makeCard(p)
+        detailCard.addView(TextView(this).apply {
+            text = selected.title
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+
+        val overrides = scriptVarOverrides.getOrPut(selected.id) { HashMap() }
+        val codeView = TextView(this).apply {
+            text = ScriptLibrary.resolveCode(selected, overrides)
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = rounded(p.codeBg, p.border, 20f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        for (v in selected.variables) {
+            detailCard.addView(TextView(this).apply {
+                text = v.label
+                textSize = 11f
+                setTextColor(p.muted)
+                setPadding(0, dp(8), 0, dp(4))
+            })
+            detailCard.addView(EditText(this).apply {
+                setText(overrides[v.key] ?: v.defaultValue)
+                setTextColor(p.text)
+                textSize = 12f
+                background = rounded(p.surface, p.border, 16f)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        overrides[v.key] = s?.toString().orEmpty()
+                        codeView.text = ScriptLibrary.resolveCode(selected, overrides)
+                    }
+                })
+            })
+        }
+
+        detailCard.addView(codeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        val sStatus = TextView(this).apply {
+            text = lastScriptStatus
+            textSize = 11f
+            setTextColor(p.accentText)
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        scriptStatusView = sStatus
+        detailCard.addView(sStatus)
+
+        val runBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        runBtns.addView(
+            makeBtn("Type Script (BT)", p.accent, Color.WHITE, Color.TRANSPARENT, 22f) {
+                val svc = hidService ?: return@makeBtn
+                if (!svc.isConnected()) {
+                    lastScriptStatus = "Connect your PC in Settings -> Bluetooth first."
+                    scriptStatusView?.text = lastScriptStatus
+                    return@makeBtn
+                }
+                val lines = ScriptLibrary.resolveCode(selected, overrides).split("\n").map { listOf(it) }
+                workflowJob?.cancel()
+                workflowJob = scope.launch(Dispatchers.IO) {
+                    svc.replayRowsToLaptop(lines, columnMode = true, typingWpm, simulateTypos, countdownSec = 4) { msg ->
+                        runOnUiThread {
+                            lastScriptStatus = msg
+                            scriptStatusView?.text = msg
+                        }
+                    }
+                }
+                startWorkflowTimer()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(6) }
+        )
+        if (selected.quickCommand.isNotBlank()) {
+            runBtns.addView(
+                makeBtn("Quick Cmd", p.surface, p.text, p.border, 22f) {
+                    val svc = hidService ?: return@makeBtn
+                    if (!svc.isConnected()) {
+                        lastScriptStatus = "Connect your PC in Settings -> Bluetooth first."
+                        scriptStatusView?.text = lastScriptStatus
+                        return@makeBtn
+                    }
+                    lastScriptStatus = "Typing quick command..."
+                    scriptStatusView?.text = lastScriptStatus
+                    scope.launch(Dispatchers.IO) {
+                        svc.typeTextHuman(selected.quickCommand, typingWpm, simulateTypos)
+                        svc.sendKeySuspend(HidDescriptors.KEY_ENTER)
+                        runOnUiThread {
+                            lastScriptStatus = "Command sent + Enter."
+                            scriptStatusView?.text = lastScriptStatus
+                        }
+                    }
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+            )
+        }
+        detailCard.addView(runBtns)
+
+        val utilRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        utilRow.addView(
+            makeBtn("Copy", p.surface, p.text, p.border, 18f) {
+                copyText(selected.title, ScriptLibrary.resolveCode(selected, overrides))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        utilRow.addView(
+            makeBtn("Share", p.surface, p.text, p.border, 18f) {
+                shareText(selected.title, ScriptLibrary.resolveCode(selected, overrides))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        if (selected.isCustom) {
+            utilRow.addView(
+                makeBtn("Delete", p.danger, Color.WHITE, p.dangerBorder, 18f) {
+                    ScriptLibrary.deleteCustomScript(this, selected.id)
+                    selectedScriptId = ScriptLibrary.BUILT_IN.first().id
+                    renderActiveTab()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+            )
+        }
+        detailCard.addView(utilRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        parent.addView(detailCard, cardMargin())
+
+        val addCard = makeCard(p)
+        addCard.addView(TextView(this).apply {
+            text = "Add Custom Script"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+            setPadding(0, 0, 0, dp(8))
+        })
+        val titleInput = EditText(this).apply {
+            hint = "Title (e.g. Morning Health Check)"
+            setHintTextColor(p.muted)
+            setTextColor(p.text)
+            background = rounded(p.surface, p.border, 16f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val bodyInput = EditText(this).apply {
+            hint = "Paste PowerShell, CMD, or text lines..."
+            setHintTextColor(p.muted)
+            setTextColor(p.text)
+            minLines = 3
+            gravity = Gravity.TOP
+            background = rounded(p.surface, p.border, 16f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        addCard.addView(titleInput)
+        addCard.addView(bodyInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        addCard.addView(
+            makeBtn("Save Script", p.accent, Color.WHITE, Color.TRANSPARENT, 22f) {
+                val b = bodyInput.text.toString()
+                if (b.isBlank()) {
+                    Toast.makeText(this, "Enter script text first", Toast.LENGTH_SHORT).show()
+                    return@makeBtn
+                }
+                val saved = ScriptLibrary.saveCustomScript(this, titleInput.text.toString(), "powershell", b)
+                selectedScriptId = saved.id
+                scriptCategoryFilter = "custom"
+                lastScriptStatus = "Saved '${saved.title}'."
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        )
+        parent.addView(addCard, cardMargin())
+    }
+
+    // ============================== 4. REMOTE ==============================
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildRemoteTab(parent: LinearLayout, p: Palette) {
+        parent.addView(sectionHeader("Remote", "Direct Bluetooth touchpad, shortcuts, and live typing.", p.highlight, p))
+
+        val padCard = makeCard(p)
         val pad = TextView(this).apply {
-            text = "Bluetooth Trackpad\nDrag to move · Tap to click"
+            text = "Touchpad\nDrag to move · Tap to click"
             gravity = Gravity.CENTER
             textSize = 14f
-            setTextColor(textMuted)
-            background = rounded(padBg, slateBorder, 32f)
-            minHeight = 520
+            setTextColor(p.muted)
+            background = rounded(p.surface, withAlpha(p.accent, 110), 28f, 2)
         }
         pad.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
@@ -217,202 +1533,830 @@ class MainActivity : AppCompatActivity() {
             }
             true
         }
-        col.addView(pad, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 520).apply { topMargin = 24 })
+        padCard.addView(pad, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230)))
 
-        // Mouse Buttons Row
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         btnRow.addView(
-            makeBtn("Left") { scope.launch(Dispatchers.IO) { hidService?.clickMouse(1, false) } },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 }
+            makeBtn("Left", p.surface, p.text, p.border, 18f) { scope.launch(Dispatchers.IO) { hidService?.clickMouse(1, false) } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
         )
         btnRow.addView(
-            makeBtn("Double") { scope.launch(Dispatchers.IO) { hidService?.clickMouse(1, true) } },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 }
+            makeBtn("Double", p.surface, p.text, p.border, 18f) { scope.launch(Dispatchers.IO) { hidService?.clickMouse(1, true) } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
         )
         btnRow.addView(
-            makeBtn("Right") { scope.launch(Dispatchers.IO) { hidService?.clickMouse(2, false) } },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 }
+            makeBtn("Right", p.surface, p.text, p.border, 18f) { scope.launch(Dispatchers.IO) { hidService?.clickMouse(2, false) } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
         )
-        lateinit var dragBtn: Button
-        dragBtn = makeBtn("Drag Lock") {
-            dragLocked = !dragLocked
-            dragBtn.background = rounded(if (dragLocked) teal else cardBg, slateBorder, 22f)
-            hidService?.sendMouseReport(if (dragLocked) 1 else 0, 0, 0, 0)
-        }
-        btnRow.addView(dragBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
-        col.addView(btnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 14 })
-
-        // Scroll row
-        val scrollRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        scrollRow.addView(
-            makeBtn("Scroll Up") { hidService?.sendMouseReport(0, 0, 0, 3) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 10 }
-        )
-        scrollRow.addView(
-            makeBtn("Scroll Down") { hidService?.sendMouseReport(0, 0, 0, -3) },
+        btnRow.addView(
+            makeBtn(
+                if (dragLocked) "Drag ON" else "Drag",
+                if (dragLocked) p.accent else p.surface,
+                if (dragLocked) Color.WHITE else p.text,
+                if (dragLocked) p.accent else p.border,
+                18f
+            ) {
+                dragLocked = !dragLocked
+                hidService?.sendMouseReport(if (dragLocked) 1 else 0, 0, 0, 0)
+                renderActiveTab()
+            },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        col.addView(scrollRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 10 })
+        padCard.addView(btnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
 
-        // Live Char-by-Char Typing Section
-        col.addView(TextView(this).apply {
-            text = "Human char-by-char typing ($typingWpm WPM)"
-            textSize = 13f
-            setTextColor(textMuted)
-            setPadding(0, 28, 0, 8)
+        val scrollRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        scrollRow.addView(
+            makeBtn("Scroll Up", p.surface, p.text, p.border, 18f) { hidService?.sendMouseReport(0, 0, 0, 3) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        scrollRow.addView(
+            makeBtn("Scroll Down", p.surface, p.text, p.border, 18f) { hidService?.sendMouseReport(0, 0, 0, -3) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        padCard.addView(scrollRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        parent.addView(padCard, cardMargin())
+
+        val kbCard = makeCard(p)
+        val input = EditText(this).apply {
+            hint = if (liveTypingMode) "Live typing ON — sends straight to PC" else "Type text to send char-by-char..."
+            setHintTextColor(p.muted)
+            setTextColor(p.text)
+            background = rounded(p.surface, p.border, 18f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        var lastLen = 0
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (!liveTypingMode) return
+                val cur = s?.toString().orEmpty()
+                if (cur.length > lastLen) {
+                    val ch = cur.last()
+                    HidDescriptors.mapChar(ch)?.let { m ->
+                        val mod = if (m.shift) HidDescriptors.MOD_LEFT_SHIFT else 0
+                        scope.launch(Dispatchers.IO) { hidService?.sendKeySuspend(m.code, mod) }
+                    }
+                } else if (cur.length < lastLen) {
+                    scope.launch(Dispatchers.IO) { hidService?.sendKeySuspend(HidDescriptors.KEY_BACKSPACE) }
+                }
+                lastLen = cur.length
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        kbCard.addView(input)
+
+        kbCard.addView(CheckBox(this).apply {
+            text = "Instant live typing"
+            isChecked = liveTypingMode
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                liveTypingMode = checked
+                lastLen = input.text?.length ?: 0
+                input.hint = if (checked) "Live typing ON — sends straight to PC" else "Type text to send char-by-char..."
+            }
         })
 
-        val input = EditText(this).apply {
-            hint = "Type text or command to type one by one..."
-            setHintTextColor(textMuted)
-            setTextColor(textPrimary)
-            background = rounded(cardBg, slateBorder, 20f)
-            setPadding(28, 24, 28, 24)
-        }
-        col.addView(input)
-
-        val wpmLabel = TextView(this).apply {
-            text = "Speed: $typingWpm WPM"
-            textSize = 12f
-            setTextColor(textMuted)
-            setPadding(0, 12, 0, 4)
-        }
-        col.addView(wpmLabel)
-
-        val wpmSeek = SeekBar(this).apply {
-            max = 88
-            progress = typingWpm - 22
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    typingWpm = 22 + p
-                    wpmLabel.text = "Speed: $typingWpm WPM"
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        col.addView(wpmSeek)
-
-        val typoCheck = CheckBox(this).apply {
-            text = "Simulate occasional typos & backspace fixes"
-            isChecked = simulateTypos
-            setTextColor(textPrimary)
-            setOnCheckedChangeListener { _, checked -> simulateTypos = checked }
-        }
-        col.addView(typoCheck)
-
-        // Modifiers
         val modRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val modDefs = listOf(
+        listOf(
             "Ctrl" to HidDescriptors.MOD_LEFT_CTRL.toInt(),
             "Alt" to HidDescriptors.MOD_LEFT_ALT.toInt(),
             "Shift" to HidDescriptors.MOD_LEFT_SHIFT.toInt(),
             "Win" to HidDescriptors.MOD_LEFT_GUI.toInt()
-        )
-        for ((name, bit) in modDefs) {
-            lateinit var mb: Button
-            mb = makeBtn(name) {
-                activeMods = activeMods xor bit
-                val on = (activeMods and bit) != 0
-                mb.background = rounded(if (on) teal else cardBg, slateBorder, 18f)
-            }
-            modRow.addView(mb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 6 })
+        ).forEachIndexed { idx, (name, bit) ->
+            val on = (activeMods and bit) != 0
+            modRow.addView(
+                makeBtn(name, if (on) p.accent else p.surface, if (on) Color.WHITE else p.text, if (on) p.accent else p.border, 18f) {
+                    activeMods = activeMods xor bit
+                    renderActiveTab()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < 3) marginEnd = dp(6)
+                }
+            )
         }
-        col.addView(modRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 8 })
+        kbCard.addView(modRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
 
         val typeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         typeRow.addView(
-            makeBtn("Type One-by-One", teal) {
+            makeBtn("Type Text", p.accent, Color.WHITE, Color.TRANSPARENT, 18f) {
                 val msg = input.text.toString()
                 if (msg.isNotEmpty()) {
-                    scope.launch(Dispatchers.IO) {
-                        hidService?.typeTextHuman(msg, typingWpm, simulateTypos)
-                    }
+                    scope.launch(Dispatchers.IO) { hidService?.typeTextHuman(msg, typingWpm, simulateTypos) }
+                    lastLen = 0
                     input.setText("")
                 }
             },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply { marginEnd = 8 }
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(6) }
         )
         typeRow.addView(
-            makeBtn("Enter") { hidService?.sendKey(HidDescriptors.KEY_ENTER, activeMods.toByte()); activeMods = 0 },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginEnd = 8 }
+            makeBtn("Enter", p.surface, p.text, p.border, 18f) {
+                hidService?.sendKey(HidDescriptors.KEY_ENTER, activeMods.toByte())
+                activeMods = 0
+                renderActiveTab()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = dp(6) }
         )
         typeRow.addView(
-            makeBtn("Bksp") { hidService?.sendKey(HidDescriptors.KEY_BACKSPACE) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+            makeBtn("Bksp", p.surface, p.text, p.border, 18f) { hidService?.sendKey(HidDescriptors.KEY_BACKSPACE) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f)
         )
-        col.addView(typeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 10 })
+        kbCard.addView(typeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
 
-        // Complex Human Workflows over Bluetooth HID
-        col.addView(TextView(this).apply {
-            text = "Unattended Bluetooth workflows"
-            textSize = 14f
-            setTextColor(textPrimary)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(0, 32, 0, 8)
+        val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            "Tab" to { hidService?.sendKey(HidDescriptors.KEY_TAB, activeMods.toByte()) ?: Unit },
+            "Esc" to { hidService?.sendKey(HidDescriptors.KEY_ESC) ?: Unit },
+            "Ctrl+S" to { hidService?.sendKey(HidDescriptors.KEY_S, HidDescriptors.MOD_LEFT_CTRL) ?: Unit },
+            "Alt+Tab" to { hidService?.sendKey(HidDescriptors.KEY_TAB, HidDescriptors.MOD_LEFT_ALT) ?: Unit }
+        ).forEachIndexed { idx, (label, action) ->
+            quickRow.addView(
+                makeBtn(label, p.surface, p.text, p.border, 18f) { action() },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (idx < 3) marginEnd = dp(6) }
+            )
+        }
+        kbCard.addView(quickRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        parent.addView(kbCard, cardMargin())
+    }
+
+    // ============================== 5. SETTINGS (THEME + WORKFLOWS + GENERAL + BT) ==============================
+    @SuppressLint("MissingPermission")
+    private fun buildSettingsTab(parent: LinearLayout, p: Palette) {
+        parent.addView(sectionHeader("Settings", "Customize colors, edit preferred workflows, tune defaults & Bluetooth.", p.accent, p))
+
+        // --- A. Theme & Appearance ---
+        val themeCard = makeCard(p)
+        val themeTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        themeTop.addView(TextView(this).apply {
+            text = "Theme & Colors"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        themeTop.addView(
+            makeBtn(if (isDarkMode) "Switch to Light" else "Switch to Dark", p.surface, p.text, p.border, 18f) {
+                isDarkMode = !isDarkMode
+                prefs.edit().putBoolean("dark_mode", isDarkMode).apply()
+                rebuildShell()
+            }.apply {
+                minHeight = dp(38)
+                minimumHeight = dp(38)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+            }
+        )
+        themeCard.addView(themeTop)
+
+        val swatchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        AccentTheme.entries.forEachIndexed { idx, theme ->
+            val selected = theme == accentTheme
+            val c = Color.parseColor(theme.primaryHex)
+            swatchRow.addView(
+                makeBtn(theme.label, if (selected) c else withAlpha(c, 36), if (selected) Color.WHITE else p.text, if (selected) c else withAlpha(c, 120), 20f) {
+                    accentTheme = theme
+                    prefs.edit().putString("accent_theme", theme.id).apply()
+                    rebuildShell()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < AccentTheme.entries.size - 1) marginEnd = dp(6)
+                }
+            )
+        }
+        themeCard.addView(swatchRow)
+        parent.addView(themeCard, cardMargin())
+
+        // --- B. Preferred Workflows Editor ---
+        val wfCard = makeCard(p)
+        val wfHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        wfHeader.addView(TextView(this).apply {
+            text = "Preferred Workflows (${workflows.size})"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        wfHeader.addView(
+            makeBtn("+ Add", p.accent, Color.WHITE, Color.TRANSPARENT, 18f) {
+                showWorkflowEditorDialog(null)
+            }.apply {
+                minHeight = dp(38)
+                minimumHeight = dp(38)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+            }
+        )
+        wfCard.addView(wfHeader)
+        wfCard.addView(TextView(this).apply {
+            text = "Tap Edit to tweak timing, WPM, color, or mode. Use sets it as your active Home workflow."
+            textSize = 11.5f
+            setTextColor(p.muted)
+            setPadding(0, dp(4), 0, dp(10))
         })
 
-        workflowStatusView = TextView(this).apply {
-            text = "Idle — pair laptop and open Excel or PowerShell first"
+        for (item in workflows) {
+            val itemColor = safeColor(item.colorHex, p.accent)
+            val isAct = item.id == activeWorkflowId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(
+                    if (isAct) withAlpha(itemColor, 30) else p.surface,
+                    if (isAct) itemColor else p.border,
+                    22f,
+                    if (isAct) 3 else 1
+                )
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+            }
+            val topLine = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            topLine.addView(View(this).apply {
+                background = rounded(itemColor, Color.TRANSPARENT, 99f)
+            }, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+            topLine.addView(TextView(this).apply {
+                text = item.name + if (isAct) " (Active)" else ""
+                textSize = 13.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(p.text)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(topLine)
+            row.addView(TextView(this).apply {
+                text = item.summary()
+                textSize = 11f
+                setTextColor(p.muted)
+                setPadding(dp(18), dp(2), 0, dp(8))
+            })
+
+            val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            btns.addView(
+                makeBtn("Use", if (isAct) itemColor else p.card, if (isAct) Color.WHITE else p.text, itemColor, 16f) {
+                    applyWorkflowFields(item, save = true)
+                    lastSimStatus = "Loaded '${item.name}'."
+                    activeTab = AppTab.HOME
+                    renderActiveTab()
+                }.apply {
+                    minHeight = dp(36)
+                    minimumHeight = dp(36)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            )
+            btns.addView(
+                makeBtn("Edit", p.card, p.text, p.border, 16f) {
+                    showWorkflowEditorDialog(item)
+                }.apply {
+                    minHeight = dp(36)
+                    minimumHeight = dp(36)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            )
+            btns.addView(
+                makeBtn("Delete", p.danger, Color.WHITE, Color.TRANSPARENT, 16f) {
+                    workflows = WorkflowStore.delete(this, item.id)
+                    if (activeWorkflowId == item.id) {
+                        applyWorkflowFields(workflows.first(), save = true)
+                    }
+                    renderActiveTab()
+                }.apply {
+                    minHeight = dp(36)
+                    minimumHeight = dp(36)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+            )
+            row.addView(btns)
+            wfCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        }
+
+        wfCard.addView(
+            makeBtn("Reset Default Workflows", p.surface, p.muted, p.border, 18f) {
+                workflows = WorkflowStore.resetDefaults(this)
+                applyWorkflowFields(workflows.first(), save = true)
+                Toast.makeText(this, "Workflows reset to defaults", Toast.LENGTH_SHORT).show()
+                renderActiveTab()
+            }.apply {
+                minHeight = dp(38)
+                minimumHeight = dp(38)
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) }
+        )
+        parent.addView(wfCard, cardMargin())
+
+        // --- C. General Settings ---
+        val genCard = makeCard(p)
+        genCard.addView(TextView(this).apply {
+            text = "General Settings"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        val wpmLabel = TextView(this).apply {
+            text = "Default typing speed: $typingWpm WPM"
+            textSize = 12.5f
+            setTextColor(p.muted)
+        }
+        genCard.addView(wpmLabel)
+        genCard.addView(SeekBar(this).apply {
+            max = 88
+            progress = typingWpm - 22
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    typingWpm = 22 + value
+                    wpmLabel.text = "Default typing speed: $typingWpm WPM"
+                    saveDefaultSimPrefs()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+
+        genCard.addView(TextView(this).apply {
+            text = "Default cooldown: ${simIntervalMin}s - ${simIntervalMax}s"
             textSize = 12f
-            setTextColor(textMuted)
-            setPadding(0, 0, 0, 14)
+            setTextColor(p.muted)
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        val intRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("Fast" to (4 to 10), "Normal" to (6 to 18), "Relaxed" to (15 to 40)).forEachIndexed { idx, (label, pair) ->
+            val on = simIntervalMin == pair.first
+            intRow.addView(
+                makeBtn(label, if (on) p.accent else p.surface, if (on) Color.WHITE else p.text, if (on) p.accent else p.border, 18f) {
+                    simIntervalMin = pair.first
+                    simIntervalMax = pair.second
+                    saveDefaultSimPrefs()
+                    renderActiveTab()
+                }.apply { minHeight = dp(38); minimumHeight = dp(38) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (idx < 2) marginEnd = dp(6) }
+            )
         }
-        col.addView(workflowStatusView)
+        genCard.addView(intRow)
 
-        fun startWorkflow(label: String, runner: suspend (JokerHidService, (String) -> Unit) -> Unit) {
-            val svc = hidService ?: return
-            if (!svc.isConnected()) {
-                workflowStatusView.text = "Not connected to a laptop over Bluetooth yet."
-                return
+        genCard.addView(TextView(this).apply {
+            text = "Default session duration"
+            textSize = 12f
+            setTextColor(p.muted)
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        val durRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(0 to "Forever", -1 to "25-45m*", 60 to "1h", 240 to "4h").forEachIndexed { idx, (mins, label) ->
+            val on = simDurationMin == mins
+            durRow.addView(
+                makeBtn(label, if (on) p.accent else p.surface, if (on) Color.WHITE else p.text, if (on) p.accent else p.border, 18f) {
+                    simDurationMin = mins
+                    saveDefaultSimPrefs()
+                    renderActiveTab()
+                }.apply { minHeight = dp(38); minimumHeight = dp(38) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (idx < 3) marginEnd = dp(6) }
+            )
+        }
+        genCard.addView(durRow)
+
+        genCard.addView(CheckBox(this).apply {
+            text = "Ask Safe Target Check before starting"
+            isChecked = askSafeTargetCheck
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                askSafeTargetCheck = checked
+                prefs.edit().putBoolean("ask_safe_target", checked).apply()
             }
-            workflowJob?.cancel()
-            workflowStatusView.text = "Starting $label..."
-            workflowJob = scope.launch(Dispatchers.IO) {
-                runner(svc) { stepText ->
-                    runOnUiThread { workflowStatusView.text = stepText }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        genCard.addView(CheckBox(this).apply {
+            text = "Keep phone screen awake"
+            isChecked = keepScreenAwake
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                keepScreenAwake = checked
+                prefs.edit().putBoolean("keep_screen_awake", checked).apply()
+                applyScreenWakeLock()
+            }
+        })
+
+        genCard.addView(CheckBox(this).apply {
+            text = "QWERTY typos + 300-600ms pause + Backspace"
+            isChecked = simulateTypos
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                simulateTypos = checked
+                saveDefaultSimPrefs()
+            }
+        })
+
+        genCard.addView(CheckBox(this).apply {
+            text = "Variable scroll bursts & re-read scroll-back"
+            isChecked = simScrollBack
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                simScrollBack = checked
+                saveDefaultSimPrefs()
+            }
+        })
+
+        genCard.addView(CheckBox(this).apply {
+            text = "Dead-zone reading rests (15-90s still)"
+            isChecked = simDeadZoneResting
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                simDeadZoneResting = checked
+                saveDefaultSimPrefs()
+            }
+        })
+
+        genCard.addView(CheckBox(this).apply {
+            text = "Safe shortcuts (Ctrl+Tab, Alt+Tab, Ctrl+F)"
+            isChecked = simSafeShortcuts
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                simSafeShortcuts = checked
+                saveDefaultSimPrefs()
+            }
+        })
+
+        genCard.addView(CheckBox(this).apply {
+            text = "Work-hours schedule (9:00-17:00 + 5m breaks)"
+            isChecked = simWorkHours
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                simWorkHours = checked
+                saveDefaultSimPrefs()
+            }
+        })
+        parent.addView(genCard, cardMargin())
+
+        // --- D. Bluetooth & Paired PC ---
+        val btCard = makeCard(p)
+        btSectionAnchor = btCard
+
+        val btHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btHeader.addView(TextView(this).apply {
+            text = "Bluetooth & Paired PC"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        btHeader.addView(makeBtn("Refresh", p.surface, p.text, p.border, 18f) {
+            hidService?.ensureHidInitialized()
+            refreshPairedDevicesUi()
+        }.apply {
+            minHeight = dp(38)
+            minimumHeight = dp(38)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        })
+        btCard.addView(btHeader)
+
+        val targetTv = TextView(this).apply {
+            text = "Selected: none"
+            textSize = 11.5f
+            setTextColor(p.accentText)
+            setPadding(0, dp(6), 0, dp(10))
+        }
+        selectedTargetView = targetTv
+        btCard.addView(targetTv)
+
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        deviceListContainer = listBox
+        btCard.addView(listBox)
+
+        val btActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btActions.addView(
+            makeBtn("Connect", p.accent, Color.WHITE, Color.TRANSPARENT, 18f) {
+                val addr = selectedDeviceAddress
+                if (addr.isNullOrBlank()) {
+                    Toast.makeText(this, "Tap a paired device first", Toast.LENGTH_SHORT).show()
+                } else {
+                    hidService?.connectToDevice(addr)
                 }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(6) }
+        )
+        btActions.addView(
+            makeBtn("Pair New", p.surface, p.text, p.border, 18f) {
+                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+                }
+                startActivity(intent)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        btActions.addView(
+            makeBtn("Disconnect", p.surface, p.text, p.border, 18f) {
+                hidService?.disconnectCurrent()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        btCard.addView(btActions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val helpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        helpRow.addView(
+            makeBtn("Reset HID Profile", p.surface, p.text, p.border, 18f) {
+                hidService?.resetAndReregisterHid()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        helpRow.addView(
+            makeBtn("BT Settings", p.surface, p.text, p.border, 18f) {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        btCard.addView(helpRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val diagTv = TextView(this).apply {
+            text = lastDiagnosticsText
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#94A3B8"))
+            background = rounded(p.codeBg, p.border, 18f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        diagnosticsView = diagTv
+        btCard.addView(diagTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+
+        btCard.addView(TextView(this).apply {
+            text = "Pre-paired before installing Joker? Forget the PC on BOTH phone & Windows, keep Joker open until HID is ready, tap Pair New, and re-pair."
+            textSize = 11f
+            setTextColor(p.warn)
+            setPadding(dp(2), dp(8), dp(2), 0)
+        })
+
+        parent.addView(btCard, cardMargin())
+        refreshPairedDevicesUi()
+    }
+
+    private fun showWorkflowEditorDialog(existing: WorkflowStore.PreferredWorkflow?) {
+        val p = palette()
+        val scroll = ScrollView(this)
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+        scroll.addView(form)
+
+        var chosenMode = existing?.mode ?: "excel"
+        var chosenColor = existing?.colorHex ?: accentTheme.primaryHex
+        var chosenDur = existing?.durationMinutes ?: 0
+
+        form.addView(TextView(this).apply { text = "Workflow Name"; textSize = 12f; setTextColor(p.muted) })
+        val nameInput = EditText(this).apply {
+            setText(existing?.name ?: "")
+            hint = "e.g. Afternoon Excel + Research"
+        }
+        form.addView(nameInput)
+
+        form.addView(TextView(this).apply { text = "Base Routine"; textSize = 12f; setTextColor(p.muted); setPadding(0, dp(10), 0, dp(4)) })
+        val modeSpinner = Spinner(this).apply {
+            val labels = WorkflowStore.AVAILABLE_MODES.map { it.second }
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            val startIdx = WorkflowStore.AVAILABLE_MODES.indexOfFirst { it.first == chosenMode }.coerceAtLeast(0)
+            setSelection(startIdx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(av: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    chosenMode = WorkflowStore.AVAILABLE_MODES.getOrNull(pos)?.first ?: "excel"
+                }
+                override fun onNothingSelected(av: AdapterView<*>?) {}
             }
         }
+        form.addView(modeSpinner)
 
-        col.addView(
-            makeBtn("Run Excel Live Edit & Row Builder", teal) {
-                startWorkflow("Excel Edit Workflow") { svc, cb ->
-                    HumanWorkflows.runExcelHumanWorkflow(svc, typingWpm, simulateTypos, cb)
+        form.addView(TextView(this).apply { text = "Accent Color"; textSize = 12f; setTextColor(p.muted); setPadding(0, dp(10), 0, dp(4)) })
+        val colorSpinner = Spinner(this).apply {
+            val labels = WorkflowStore.COLOR_OPTIONS.map { it.first }
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            val startIdx = WorkflowStore.COLOR_OPTIONS.indexOfFirst { it.second.equals(chosenColor, true) }.coerceAtLeast(0)
+            setSelection(startIdx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(av: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    chosenColor = WorkflowStore.COLOR_OPTIONS.getOrNull(pos)?.second ?: "#8B5CF6"
                 }
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 10 }
-        )
+                override fun onNothingSelected(av: AdapterView<*>?) {}
+            }
+        }
+        form.addView(colorSpinner)
 
-        col.addView(
-            makeBtn("Run PowerShell / CMD Char-by-Char") {
-                startWorkflow("PowerShell Workflow") { svc, cb ->
-                    HumanWorkflows.runPowerShellHumanWorkflow(svc, typingWpm, simulateTypos, cb)
+        form.addView(TextView(this).apply { text = "Typing Speed (WPM, 22-110)"; textSize = 12f; setTextColor(p.muted); setPadding(0, dp(10), 0, 0) })
+        val wpmInput = EditText(this).apply {
+            setText((existing?.typingWpm ?: typingWpm).toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        form.addView(wpmInput)
+
+        val rangeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val minCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        minCol.addView(TextView(this).apply { text = "Min pause (s)"; textSize = 11.5f; setTextColor(p.muted) })
+        val minInput = EditText(this).apply {
+            setText((existing?.intervalMinSec ?: simIntervalMin).toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        minCol.addView(minInput)
+        val maxCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        maxCol.addView(TextView(this).apply { text = "Max pause (s)"; textSize = 11.5f; setTextColor(p.muted) })
+        val maxInput = EditText(this).apply {
+            setText((existing?.intervalMaxSec ?: simIntervalMax).toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        maxCol.addView(maxInput)
+        rangeRow.addView(minCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        rangeRow.addView(maxCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        form.addView(rangeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val durOptions = listOf(0 to "Continuous", -1 to "Random 25-45 min", 30 to "30 min", 60 to "1 hour", 240 to "4 hours")
+        form.addView(TextView(this).apply { text = "Duration"; textSize = 12f; setTextColor(p.muted); setPadding(0, dp(8), 0, dp(4)) })
+        val durSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, durOptions.map { it.second })
+            setSelection(durOptions.indexOfFirst { it.first == chosenDur }.coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(av: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    chosenDur = durOptions.getOrNull(pos)?.first ?: 0
                 }
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 10 }
-        )
+                override fun onNothingSelected(av: AdapterView<*>?) {}
+            }
+        }
+        form.addView(durSpinner)
 
-        val ctrlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        ctrlRow.addView(
-            makeBtn("Run Mixed Session") {
-                startWorkflow("Mixed Work Session") { svc, cb ->
-                    HumanWorkflows.runMixedWorkSession(svc, typingWpm, simulateTypos, cb)
+        val cbTypos = CheckBox(this).apply { text = "QWERTY typos + Backspace"; isChecked = existing?.simulateTypos ?: true }
+        val cbScroll = CheckBox(this).apply { text = "Variable scroll bursts"; isChecked = existing?.scrollBack ?: true }
+        val cbRest = CheckBox(this).apply { text = "Dead-zone reading rests (15-90s)"; isChecked = existing?.deadZoneResting ?: true }
+        val cbShort = CheckBox(this).apply { text = "Safe shortcuts (Ctrl+Tab, Alt+Tab, Ctrl+F)"; isChecked = existing?.safeShortcuts ?: true }
+        val cbWork = CheckBox(this).apply { text = "Work-hours schedule (9:00-17:00)"; isChecked = existing?.workHoursEnabled ?: false }
+        form.addView(cbTypos)
+        form.addView(cbScroll)
+        form.addView(cbRest)
+        form.addView(cbShort)
+        form.addView(cbWork)
+
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Add Preferred Workflow" else "Edit Workflow")
+            .setView(scroll)
+            .setPositiveButton("Save") { _, _ ->
+                val name = nameInput.text.toString().trim().ifBlank { "My Workflow" }
+                val minS = (minInput.text.toString().toIntOrNull() ?: 6).coerceIn(2, 120)
+                val maxS = (maxInput.text.toString().toIntOrNull() ?: 18).coerceIn(minS, 180)
+                val wpm = (wpmInput.text.toString().toIntOrNull() ?: 48).coerceIn(22, 110)
+                val updated = WorkflowStore.PreferredWorkflow(
+                    id = existing?.id ?: WorkflowStore.newId(),
+                    name = name,
+                    mode = chosenMode,
+                    colorHex = chosenColor,
+                    intervalMinSec = minS,
+                    intervalMaxSec = maxS,
+                    durationMinutes = chosenDur,
+                    typingWpm = wpm,
+                    simulateTypos = cbTypos.isChecked,
+                    scrollBack = cbScroll.isChecked,
+                    deadZoneResting = cbRest.isChecked,
+                    safeShortcuts = cbShort.isChecked,
+                    workHoursEnabled = cbWork.isChecked
+                )
+                workflows = WorkflowStore.upsert(this, updated)
+                if (existing == null || activeWorkflowId == updated.id) {
+                    applyWorkflowFields(updated, save = true)
                 }
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = 10 }
-        )
-        ctrlRow.addView(
-            makeBtn("Stop", Color.parseColor("#7F1D1D")) {
-                workflowJob?.cancel()
-                workflowJob = null
-                workflowStatusView.text = "Stopped."
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
-        )
-        col.addView(ctrlRow)
+                Toast.makeText(this, "Saved '$name'", Toast.LENGTH_SHORT).show()
+                renderActiveTab()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 
-        root.addView(col)
-        return root
+    @SuppressLint("MissingPermission")
+    private fun refreshPairedDevicesUi() {
+        val listBox = deviceListContainer ?: return
+        val targetTv = selectedTargetView ?: return
+        val p = palette()
+        val svc = hidService
+        listBox.removeAllViews()
+
+        if (!hasBluetoothConnectPermission()) {
+            listBox.addView(TextView(this).apply {
+                text = "Bluetooth permission needed to list paired devices."
+                textSize = 12f
+                setTextColor(p.muted)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            })
+            return
+        }
+
+        if (svc == null || !svc.isBluetoothEnabled()) {
+            listBox.addView(TextView(this).apply {
+                text = "Bluetooth is off. Turn it on to select your PC."
+                textSize = 12f
+                setTextColor(p.warn)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            })
+            listBox.addView(makeBtn("Turn On Bluetooth", p.accent, Color.WHITE, Color.TRANSPARENT, 18f) {
+                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            })
+            targetTv.text = "Selected: none (Bluetooth off)"
+            return
+        }
+
+        val devices = svc.getPairedDevices()
+        if (devices.isEmpty()) {
+            listBox.addView(TextView(this).apply {
+                text = "No paired devices yet. Tap Pair New to pair from Windows."
+                textSize = 12f
+                setTextColor(p.muted)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            })
+            targetTv.text = "Selected: none"
+            return
+        }
+
+        if (selectedDeviceAddress == null || devices.none { it.address == selectedDeviceAddress }) {
+            selectedDeviceAddress = devices.firstOrNull { it.isConnected }?.address
+                ?: devices.firstOrNull { it.isComputer }?.address
+                ?: devices.first().address
+            prefs.edit().putString("selected_bt_address", selectedDeviceAddress).apply()
+        }
+
+        val sel = devices.firstOrNull { it.address == selectedDeviceAddress }
+        targetTv.text = if (sel != null) {
+            "Selected: ${sel.name}${if (sel.isConnected) " — CONNECTED" else ""}"
+        } else {
+            "Selected: none"
+        }
+
+        for (dev in devices) {
+            val isSel = dev.address == selectedDeviceAddress
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(
+                    if (isSel) withAlpha(p.accent, 38) else p.surface,
+                    if (dev.isConnected) p.ok else if (isSel) p.accent else p.border,
+                    20f,
+                    if (dev.isConnected || isSel) 3 else 1
+                )
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setOnClickListener {
+                    selectedDeviceAddress = dev.address
+                    prefs.edit().putString("selected_bt_address", dev.address).apply()
+                    refreshPairedDevicesUi()
+                }
+            }
+            val tCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            tCol.addView(TextView(this).apply {
+                text = "${dev.name}${if (dev.isComputer) " · PC" else ""}"
+                textSize = 13.5f
+                setTypeface(typeface, if (isSel || dev.isConnected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(p.text)
+            })
+            tCol.addView(TextView(this).apply {
+                text = dev.address
+                textSize = 10.5f
+                setTextColor(p.muted)
+            })
+            val badge = TextView(this).apply {
+                text = when {
+                    dev.isConnected -> "Connected"
+                    dev.isConnecting -> "Connecting..."
+                    isSel -> "Selected"
+                    else -> "Select"
+                }
+                textSize = 11f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(
+                    when {
+                        dev.isConnected -> p.ok
+                        dev.isConnecting -> p.warn
+                        isSel -> p.accent
+                        else -> p.muted
+                    }
+                )
+            }
+            row.addView(tCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(badge)
+            listBox.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        }
+    }
+
+    private fun loadUploadedFileOnPhone(uri: Uri) {
+        lastReplayStatus = "Reading file locally on phone..."
+        replayStatusView?.text = lastReplayStatus
+        scope.launch {
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    FileReplayEngine.parseUri(contentResolver, uri)
+                }
+                parsedFile = parsed
+                selectedSheetName = parsed.firstSheetName()
+                replayColumnMode = parsed.sourceType == "script"
+                replayProgressPct = 0
+                lastReplayStatus = "Loaded '${parsed.fileName}' — ready to type over BT."
+                activeTab = AppTab.REPLAY
+                renderActiveTab()
+            } catch (err: Throwable) {
+                lastReplayStatus = "Could not read file: ${err.message ?: "unsupported format"}"
+                replayStatusView?.text = lastReplayStatus
+            }
+        }
     }
 }

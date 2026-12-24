@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Moon, Sun } from 'lucide-react';
+import { Code2, FileSpreadsheet, Home, Moon, Settings, Smartphone, Sun } from 'lucide-react';
 import { ActivitySimulator } from './components/ActivitySimulator';
 import { BridgeSetup } from './components/BridgeSetup';
 import { FileReplay } from './components/FileReplay';
@@ -8,10 +8,11 @@ import { PairingModal } from './components/PairingModal';
 import { PhoneRemote } from './components/PhoneRemote';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ScriptStudio } from './components/ScriptStudio';
+import { DEFAULT_WORKFLOWS, SettingsView } from './components/SettingsView';
 import { IncomingRelayEvent, useRelaySocket } from './hooks/useRelaySocket';
 import { generateClientRoomCode, isLikelyStaticHost } from './scripts/bridge';
 import { DEFAULT_SIM_CONFIG } from './scripts/library';
-import { ActivityEvent, AppTab, SimulatorConfig, ThemeMode } from './types';
+import { AccentTheme, ActivityEvent, AppTab, PreferredWorkflow, SimulatorConfig, ThemeMode } from './types';
 
 function readInitialParams(): { mode: 'desktop' | 'remote'; code: string; relay: string } {
   const params = new URLSearchParams(window.location.search);
@@ -34,7 +35,32 @@ function readInitialTheme(): ThemeMode {
   } catch {
     // ignore
   }
-  return 'light';
+  return 'dark';
+}
+
+function readInitialAccent(): AccentTheme {
+  try {
+    const saved = localStorage.getItem('keyglide_accent');
+    if (saved === 'joker' || saved === 'cyan' || saved === 'crimson' || saved === 'emerald') {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'joker';
+}
+
+function readInitialWorkflows(): PreferredWorkflow[] {
+  try {
+    const raw = localStorage.getItem('keyglide_workflows_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_WORKFLOWS;
 }
 
 function readInitialSimConfig(): SimulatorConfig {
@@ -60,6 +86,11 @@ function readInitialSimConfig(): SimulatorConfig {
 export default function App() {
   const initial = readInitialParams();
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [accent, setAccent] = useState<AccentTheme>(readInitialAccent);
+  const [workflows, setWorkflows] = useState<PreferredWorkflow[]>(readInitialWorkflows);
+  const [activeWorkflowId, setActiveWorkflowId] = useState<string>(
+    () => localStorage.getItem('keyglide_active_workflow_id') || readInitialWorkflows()[0].id
+  );
   const [standaloneRemote, setStandaloneRemote] = useState(initial.mode === 'remote');
   const [activeTab, setActiveTab] = useState<AppTab>(
     initial.mode === 'remote' ? 'remote' : 'simulator'
@@ -121,9 +152,76 @@ export default function App() {
     }
   }, [theme]);
 
+  useEffect(() => {
+    document.documentElement.dataset.accent = accent;
+    try {
+      localStorage.setItem('keyglide_accent', accent);
+    } catch {
+      // ignore
+    }
+  }, [accent]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('keyglide_workflows_v1', JSON.stringify(workflows));
+    } catch {
+      // ignore
+    }
+  }, [workflows]);
+
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
+
+  const handleUseWorkflow = useCallback((wf: PreferredWorkflow, goHome = false) => {
+    setActiveWorkflowId(wf.id);
+    try {
+      localStorage.setItem('keyglide_active_workflow_id', wf.id);
+    } catch {
+      // ignore
+    }
+    setSimConfig((prev) => ({
+      ...prev,
+      mode: wf.mode,
+      intervalMinSec: wf.intervalMinSec,
+      intervalMaxSec: wf.intervalMaxSec,
+      durationMinutes: wf.durationMinutes,
+      typingWpm: wf.typingWpm,
+      simulateTypos: wf.simulateTypos,
+      readingPauses: wf.readingPauses,
+      scheduleEnabled: wf.scheduleEnabled,
+    }));
+    if (goHome) setActiveTab('simulator');
+  }, []);
+
+  const handleUpsertWorkflow = useCallback((wf: PreferredWorkflow) => {
+    setWorkflows((prev) => {
+      const idx = prev.findIndex((item) => item.id === wf.id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = wf;
+        return copy;
+      }
+      return [...prev, wf];
+    });
+    setActiveWorkflowId(wf.id);
+  }, []);
+
+  const handleDeleteWorkflow = useCallback((id: string) => {
+    setWorkflows((prev) => {
+      const filtered = prev.filter((item) => item.id !== id);
+      const next = filtered.length > 0 ? filtered : DEFAULT_WORKFLOWS;
+      if (activeWorkflowId === id) {
+        setActiveWorkflowId(next[0].id);
+      }
+      return next;
+    });
+  }, [activeWorkflowId]);
+
+  const handleResetWorkflows = useCallback(() => {
+    setWorkflows(DEFAULT_WORKFLOWS);
+    handleUseWorkflow(DEFAULT_WORKFLOWS[0], false);
+  }, [handleUseWorkflow]);
 
   const fetchNewCode = useCallback(async () => {
     if (isLikelyStaticHost()) {
@@ -359,41 +457,50 @@ export default function App() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F8FAFC] text-[#0F172A] dark:bg-[#070D17] dark:text-slate-100">
+    <div className="flex min-h-screen flex-col bg-[#F3F5FB] text-[#0F172A] dark:bg-[#0A0E1A] dark:text-slate-100">
       {/* Strictly 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-[#131A2D]/95">
+        <div className="jk-stripe h-[3px] w-full" aria-hidden="true" />
+        <div className="mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-8 px-4 sm:px-6 md:h-16 lg:px-8">
           <button
             type="button"
             onClick={() => setActiveTab('simulator')}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-white"
+            className="flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-white"
           >
-            Joker
+            <img
+              src="./pwa-192x192.png"
+              alt="Joker"
+              className="h-7 w-7 rounded-lg bg-[#070D17] object-contain p-0.5"
+            />
+            <span>Joker</span>
           </button>
 
           <nav className="hidden items-center gap-6 md:flex">
             {(
               [
-                ['simulator', 'Simulator'],
-                ['replay', 'File Replay'],
+                ['simulator', 'Home'],
+                ['replay', 'Replay'],
                 ['scripts', 'Scripts'],
-                ['remote', 'Phone Remote'],
-                ['bridge', 'Bridge Setup'],
+                ['remote', 'Remote'],
+                ['settings', 'Settings'],
               ] as const
             ).map(([tab, label]) => (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setActiveTab(tab)}
-                className={`relative py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`relative py-1 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === tab
-                    ? 'text-teal-700 dark:text-teal-400'
+                    ? 'jk-accent-text'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 {label}
                 {activeTab === tab && (
-                  <span className="absolute -bottom-[21px] left-0 right-0 h-[2px] bg-teal-700 dark:bg-teal-400" />
+                  <span
+                    className="absolute -bottom-[21px] left-0 right-0 h-[2.5px] rounded-full"
+                    style={{ backgroundColor: 'var(--jk-primary)' }}
+                  />
                 )}
               </button>
             ))}
@@ -403,40 +510,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPairModalOpen(true)}
-              className="inline-flex h-9 items-center rounded-lg bg-slate-900 px-4 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+              className="jk-btn-primary inline-flex h-9 items-center rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
               Pair phone
             </button>
           </div>
         </div>
-
-        <div className="flex items-center gap-1 overflow-x-auto border-t border-slate-100 px-4 py-1.5 md:hidden dark:border-slate-800">
-          {(
-            [
-              ['simulator', 'Simulator'],
-              ['replay', 'Replay'],
-              ['scripts', 'Scripts'],
-              ['remote', 'Remote'],
-              ['bridge', 'Bridge'],
-            ] as const
-          ).map(([tab, label]) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setActiveTab(tab)}
-              className={`h-8 rounded-md px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === tab
-                  ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
       </header>
 
-      <main className="flex-1">
+      <main className="flex-1 pb-20 md:pb-0">
         {activeTab === 'simulator' && (
           <ActivitySimulator
             running={localSimRunning}
@@ -455,6 +537,10 @@ export default function App() {
             onOpenPair={() => setPairModalOpen(true)}
             remoteRipple={remoteRipple}
             typedLine={typedLine}
+            workflows={workflows}
+            activeWorkflowId={activeWorkflowId}
+            onSelectWorkflow={(wf) => handleUseWorkflow(wf, false)}
+            onOpenSettings={() => setActiveTab('settings')}
           />
         )}
 
@@ -488,6 +574,26 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'settings' && (
+          <SettingsView
+            theme={theme}
+            accent={accent}
+            config={simConfig}
+            workflows={workflows}
+            activeWorkflowId={activeWorkflowId}
+            presence={presence}
+            onToggleTheme={toggleTheme}
+            onChangeAccent={setAccent}
+            onConfigChange={setSimConfig}
+            onUpsertWorkflow={handleUpsertWorkflow}
+            onDeleteWorkflow={handleDeleteWorkflow}
+            onResetWorkflows={handleResetWorkflows}
+            onUseWorkflow={handleUseWorkflow}
+            onOpenBridge={() => setActiveTab('bridge')}
+            onOpenPair={() => setPairModalOpen(true)}
+          />
+        )}
+
         {activeTab === 'bridge' && (
           <BridgeSetup
             code={roomCode || '------'}
@@ -500,8 +606,43 @@ export default function App() {
         )}
       </main>
 
-      {/* Footer with Install & Appearance Controls */}
-      <footer className="mt-12 border-t border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      {/* Native Mobile Fixed Bottom Navigation Bar */}
+      <nav
+        aria-label="Primary navigation"
+        className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md md:hidden dark:border-slate-800 dark:bg-[#131A2D]/95"
+      >
+        {(
+          [
+            ['simulator', 'Home', Home],
+            ['replay', 'Replay', FileSpreadsheet],
+            ['scripts', 'Scripts', Code2],
+            ['remote', 'Remote', Smartphone],
+            ['settings', 'Settings', Settings],
+          ] as const
+        ).map(([tab, label, Icon]) => {
+          const active = activeTab === tab || (tab === 'settings' && activeTab === 'bridge');
+          return (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setActiveTab(tab)}
+              className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
+                active ? 'jk-accent-text' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <span
+                className="mb-0.5 h-[3px] w-7 rounded-full"
+                style={{ backgroundColor: active ? 'var(--jk-primary)' : 'transparent' }}
+              />
+              <Icon className="h-[19px] w-[19px]" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Footer with Install & Appearance Controls (hidden on mobile bottom-nav overlap) */}
+      <footer className="mt-12 hidden border-t border-slate-200 bg-white md:block dark:border-slate-800 dark:bg-[#131A2D]">
         <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-4 py-5 text-xs text-slate-500 sm:px-6 lg:px-8 dark:text-slate-400">
           <span>Joker · Local input simulator &amp; phone remote</span>
           <div className="flex flex-wrap items-center gap-3">

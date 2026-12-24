@@ -10,7 +10,13 @@ This folder contains the real native Android companion app using **`android.blue
 ## Build locally (optional)
 Open `android-hid-app/` in Android Studio (JDK 17, Android SDK 35) and run **Build → Build APK(s)**.
 
+## Features (100% On-Phone Processing)
+- **Paired Bluetooth Device Picker**: Lists every Bluetooth device paired on your phone (laptops/PCs sorted to the top), remembers your selection, and lets you connect, switch, refresh, or disconnect in one tap.
+- **On-Phone File Replay to Excel**: Upload `.xlsx`, `.csv`, `.ps1`, `.bat`, or `.txt` files directly on your phone (parsed locally with zero laptop bridge or server), pick the worksheet, set Grid vs Column layout and countdown, click cell `A1` in Excel on your laptop, and watch every cell type out one character at a time over Bluetooth.
+- **Trackpad, Modifiers & Unattended Workflows**: Touch trackpad, Left/Double/Right/Drag-Lock, Scroll, WPM slider, optional typo + Backspace fixes, and continuous Excel/PowerShell/Mixed workflows.
+
 ## Pair & run
 1. Open **Joker BT** on your phone and grant Bluetooth permissions.
-2. Tap **Pair Laptop (Discoverable)** and pair **Joker Mouse & Keyboard** from your laptop's Bluetooth settings.
-3. Open **Excel** or **PowerShell** on your laptop, then tap **Run Excel Live Edit & Row Builder**, **Run PowerShell / CMD Char-by-Char**, or use the trackpad and **Type One-by-One** box directly.
+2. If your laptop isn't paired yet, tap **Pair New** and pair **Joker Mouse & Keyboard** from your laptop's Bluetooth settings.
+3. Tap **Refresh**, tap your laptop in the **Paired Bluetooth devices** list, and tap **Connect Selected**.
+4. Upload an `.xlsx`, `.csv`, or `.ps1` file (or use the trackpad / unattended workflows) and run everything straight from your phone.

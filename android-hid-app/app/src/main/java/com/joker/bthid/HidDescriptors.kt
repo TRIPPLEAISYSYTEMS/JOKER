@@ -33,6 +33,12 @@ object HidDescriptors {
     const val KEY_HOME: Byte = 0x4A
     const val KEY_END: Byte = 0x4D
     const val KEY_DELETE: Byte = 0x4C
+    const val KEY_A: Byte = 0x04
+    const val KEY_C: Byte = 0x06
+    const val KEY_D: Byte = 0x07
+    const val KEY_F: Byte = 0x09
+    const val KEY_S: Byte = 0x16
+    const val KEY_V: Byte = 0x19
 
     val KEYBOARD_MOUSE_DESCRIPTOR: ByteArray = byteArrayOf(
         // ---------------- Keyboard (Report ID 1) ----------------
@@ -148,8 +154,12 @@ object HidDescriptors {
     }
 
     val NEIGHBOR_KEYS: Map<Char, Char> = mapOf(
-        'a' to 's', 's' to 'd', 'd' to 'f', 'e' to 'r', 'r' to 't',
-        'i' to 'o', 'o' to 'p', 'n' to 'm', 'l' to 'k',
+        'q' to 'w', 'w' to 'e', 'e' to 'r', 'r' to 't', 't' to 'y',
+        'y' to 'u', 'u' to 'i', 'i' to 'o', 'o' to 'p',
+        'a' to 's', 's' to 'd', 'd' to 'f', 'f' to 'g', 'g' to 'h',
+        'h' to 'j', 'j' to 'k', 'k' to 'l', 'l' to 'k',
+        'z' to 'x', 'x' to 'c', 'c' to 'v', 'v' to 'b', 'b' to 'n',
+        'n' to 'm', 'm' to 'n',
         '0' to '9', '1' to '2', '2' to '3', '3' to '4', '4' to '5',
         '5' to '6', '6' to '7', '7' to '8', '8' to '9', '9' to '8'
     )

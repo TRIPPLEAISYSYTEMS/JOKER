@@ -371,7 +371,12 @@ export function PhoneRemote({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           {standalone ? (
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              <img
+                src="./pwa-192x192.png"
+                alt="Joker"
+                className="h-6 w-6 rounded-md bg-[#070D17] object-contain p-0.5"
+              />
               <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
                 Joker
               </h1>

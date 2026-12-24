@@ -10,7 +10,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { ActivityEvent, PlaylistStep, PlaylistStepMode, RoomPresence, SimulatorConfig } from '../types';
+import { ActivityEvent, PlaylistStep, PlaylistStepMode, PreferredWorkflow, RoomPresence, SimulatorConfig } from '../types';
 import {
   CMD_COLOR_THEMES,
   SAFE_CONSOLE_COMMANDS,
@@ -52,6 +52,10 @@ interface ActivitySimulatorProps {
   onOpenPair: () => void;
   remoteRipple: Ripple | null;
   typedLine: string;
+  workflows?: PreferredWorkflow[];
+  activeWorkflowId?: string;
+  onSelectWorkflow?: (wf: PreferredWorkflow) => void;
+  onOpenSettings?: () => void;
 }
 
 interface ExcelRow {
@@ -84,7 +88,9 @@ const REVIEW_NOTES = [
 ];
 
 const KEY_NEIGHBORS: Record<string, string> = {
-  a: 's', s: 'd', d: 'f', e: 'r', r: 't', i: 'o', o: 'p', n: 'm', l: 'k',
+  q: 'w', w: 'e', e: 'r', r: 't', t: 'y', y: 'u', u: 'i', i: 'o', o: 'p', p: 'o',
+  a: 's', s: 'd', d: 'f', f: 'g', g: 'h', h: 'j', j: 'k', k: 'l', l: 'k',
+  z: 'x', x: 'c', c: 'v', v: 'b', b: 'n', n: 'm', m: 'n',
   '0': '9', '1': '2', '2': '3', '3': '4', '4': '5', '5': '6', '6': '7', '7': '8', '8': '9', '9': '8',
 };
 
@@ -139,6 +145,10 @@ export function ActivitySimulator({
   onOpenPair,
   remoteRipple,
   typedLine,
+  workflows = [],
+  activeWorkflowId,
+  onSelectWorkflow,
+  onOpenSettings,
 }: ActivitySimulatorProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [copiedPs, setCopiedPs] = useState(false);
@@ -150,6 +160,7 @@ export function ActivitySimulator({
   const [onScheduledBreak, setOnScheduledBreak] = useState(false);
   const [outsideHours, setOutsideHours] = useState(false);
   const [readingNow, setReadingNow] = useState(false);
+  const [deadZoneNow, setDeadZoneNow] = useState(false);
   const [playlistIndex, setPlaylistIndex] = useState(0);
   const [playlistStepSecLeft, setPlaylistStepSecLeft] = useState(0);
   const [consoleColorIdx, setConsoleColorIdx] = useState(0);
@@ -206,29 +217,73 @@ export function ActivitySimulator({
         return;
       }
 
-      const midX = Math.max(0.08, Math.min(0.92, (start.x + target.x) / 2 + (Math.random() - 0.5) * 0.18));
-      const midY = Math.max(0.08, Math.min(0.92, (start.y + target.y) / 2 + (Math.random() - 0.5) * 0.18));
-      const durationMs = 420 + Math.random() * 480;
+      const dx = target.x - start.x;
+      const dy = target.y - start.y;
+      const dist = Math.hypot(dx, dy);
+      const perpX = dist > 0.001 ? -dy / dist : 0;
+      const perpY = dist > 0.001 ? dx / dist : 0;
+      const curveSign = Math.random() < 0.5 ? 1 : -1;
+      const arc = Math.min(0.16, Math.max(0.03, dist * (0.2 + Math.random() * 0.25)));
+
+      const c1 = {
+        x: Math.max(0.04, Math.min(0.96, start.x + dx * 0.28 + perpX * curveSign * arc + (Math.random() - 0.5) * 0.03)),
+        y: Math.max(0.05, Math.min(0.95, start.y + dy * 0.28 + perpY * curveSign * arc + (Math.random() - 0.5) * 0.03)),
+      };
+      const c2 = {
+        x: Math.max(0.04, Math.min(0.96, start.x + dx * 0.72 + perpX * curveSign * arc * 0.5 + (Math.random() - 0.5) * 0.025)),
+        y: Math.max(0.05, Math.min(0.95, start.y + dy * 0.72 + perpY * curveSign * arc * 0.5 + (Math.random() - 0.5) * 0.025)),
+      };
+
+      const doOvershoot = dist > 0.08 && Math.random() < 0.42;
+      const overshootMag = doOvershoot ? 0.012 + Math.random() * 0.018 : 0;
+      const endPoint = doOvershoot
+        ? {
+            x: Math.max(0.03, Math.min(0.97, target.x + (dx / dist) * overshootMag)),
+            y: Math.max(0.04, Math.min(0.96, target.y + (dy / dist) * overshootMag)),
+          }
+        : target;
+
+      const durationMs = 420 + Math.random() * 520 + dist * 220;
+      const settleMs = doOvershoot ? 110 + Math.random() * 90 : 0;
       const startedAt = performance.now();
 
       const step = (now: number) => {
-        const rawT = Math.min(1, (now - startedAt) / durationMs);
-        const t = rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
-        const u = 1 - t;
-        const x = u * u * start.x + 2 * u * t * midX + t * t * target.x;
-        const y = u * u * start.y + 2 * u * t * midY + t * t * target.y;
-
-        if (rawT >= 1) {
+        const elapsed = now - startedAt;
+        if (elapsed < durationMs) {
+          const rawT = Math.min(1, elapsed / durationMs);
+          // Smoothstep ease-in / ease-out cubic
+          const t = rawT * rawT * (3 - 2 * rawT);
+          const u = 1 - t;
+          const jitterAmp = rawT > 0.1 && rawT < 0.9 ? 0.0018 : 0;
+          const x =
+            u * u * u * start.x +
+            3 * u * u * t * c1.x +
+            3 * u * t * t * c2.x +
+            t * t * t * endPoint.x +
+            (Math.random() - 0.5) * jitterAmp;
+          const y =
+            u * u * u * start.y +
+            3 * u * u * t * c1.y +
+            3 * u * t * t * c2.y +
+            t * t * t * endPoint.y +
+            (Math.random() - 0.5) * jitterAmp;
+          onLocalCursorStep({ x, y }, 'simulator', 'move', '');
+          rafRef.current = requestAnimationFrame(step);
+        } else if (doOvershoot && elapsed < durationMs + settleMs) {
+          const st = Math.min(1, (elapsed - durationMs) / settleMs);
+          const e = 1 - Math.pow(1 - st, 2);
+          const x = endPoint.x + (target.x - endPoint.x) * e;
+          const y = endPoint.y + (target.y - endPoint.y) * e;
+          onLocalCursorStep({ x, y }, 'simulator', 'move', '');
+          rafRef.current = requestAnimationFrame(step);
+        } else {
           onLocalCursorStep(
             target,
             'simulator',
             'move',
-            `Bezier glide to (${Math.round(target.x * 100)}%, ${Math.round(target.y * 100)}%)`
+            `Bezier glide${doOvershoot ? ' (overshoot)' : ''} to (${Math.round(target.x * 100)}%, ${Math.round(target.y * 100)}%)`
           );
           onDone?.();
-        } else {
-          onLocalCursorStep({ x, y }, 'simulator', 'move', '');
-          rafRef.current = requestAnimationFrame(step);
         }
       };
 
@@ -243,6 +298,7 @@ export function ActivitySimulator({
       setOnScheduledBreak(false);
       setOutsideHours(false);
       setReadingNow(false);
+      setDeadZoneNow(false);
       setPlaylistIndex(0);
       setPlaylistStepSecLeft(0);
       breakStateRef.current = { elapsedActive: 0, breakLeft: 0 };
@@ -334,12 +390,17 @@ export function ActivitySimulator({
         nextTimerRef.current = window.setTimeout(resolve, ms);
       });
 
-    const charDelay = (ch: string) => {
+    const charDelay = (ch: string, burstLeft: number) => {
       const wpm = Math.max(20, Math.min(120, configRef.current.typingWpm || 52));
-      const base = 60000 / (wpm * 5);
-      let d = base * (0.58 + Math.random() * 0.92);
-      if (ch === ' ' || ch === '=' || ch === '-' || ch === '|') d += 55 + Math.random() * 110;
-      return Math.max(32, Math.round(d));
+      const scale = 52 / wpm;
+      // Burst pacing: tight 80-160ms keystrokes scaled by WPM
+      let d = (80 + Math.random() * 80) * scale;
+      if (burstLeft <= 0) d += 140 + Math.random() * 240;
+      if (ch === ' ' || ch === '=' || ch === '-' || ch === '|') d += 95 + Math.random() * 165;
+      else if (ch === ',' || ch === ';' || ch === ':') d += 160 + Math.random() * 220;
+      else if (ch === '.' || ch === '?' || ch === '!') d += 320 + Math.random() * 480;
+      else if (Math.random() < 0.03) d += 380 + Math.random() * 460;
+      return Math.max(45, Math.round(d));
     };
 
     const typeIntoCallback = async (
@@ -360,6 +421,7 @@ export function ActivitySimulator({
         await sleep(160);
       }
 
+      let burstLeft = randInt(3, 7);
       for (let i = 0; i < targetValue.length; i++) {
         if (cancelled) return;
         const ch = targetValue[i];
@@ -372,17 +434,20 @@ export function ActivitySimulator({
         if (doTypo) {
           buf += KEY_NEIGHBORS[lower];
           onUpdate(buf);
-          await sleep(160 + Math.random() * 210);
+          // Notice the mistake: 300-600ms hesitation before Backspace
+          await sleep(300 + Math.random() * 300);
           if (cancelled) return;
           buf = buf.slice(0, -1);
           onUpdate(buf);
-          await sleep(100 + Math.random() * 130);
+          await sleep(95 + Math.random() * 130);
           if (cancelled) return;
         }
 
         buf += ch;
         onUpdate(buf);
-        await sleep(charDelay(ch));
+        burstLeft -= 1;
+        await sleep(charDelay(ch, burstLeft));
+        if (burstLeft <= 0) burstLeft = randInt(3, 7);
       }
     };
 
@@ -571,15 +636,32 @@ export function ActivitySimulator({
 
         if (cancelled) return;
 
-        // Realistic reading pause with scroll-down then scroll-back
-        if (cfg.readingPauses && Math.random() < 0.3) {
-          const scrollAmt = 90;
+        // Variable scroll bursts (3-5 ticks down -> reading pause -> occasional 1-2 ticks back up)
+        if (cfg.readingPauses && Math.random() < 0.34) {
+          const downTicks = randInt(3, 5);
           setReadingNow(true);
-          onLocalCursorStep(cursorRef.current, 'simulator', 'scroll', 'Reading pause — scrolled down', { dy: scrollAmt });
-          await sleep(2600 + Math.random() * 3200);
+          onLocalCursorStep(cursorRef.current, 'simulator', 'scroll', `Scroll burst down (${downTicks} ticks)`, { dy: downTicks * 28 });
+          for (let t = 0; t < downTicks; t++) {
+            await sleep(140 + Math.random() * 160);
+            if (cancelled) return;
+          }
+          await sleep(4200 + Math.random() * 5800);
           if (cancelled) return;
+          if (Math.random() < 0.62) {
+            const upTicks = randInt(1, 2);
+            onLocalCursorStep(cursorRef.current, 'simulator', 'scroll', `Re-reading scroll back (${upTicks} ticks)`, { dy: -upTicks * 28 });
+            await sleep(1600 + Math.random() * 2000);
+            if (cancelled) return;
+          }
           setReadingNow(false);
-          onLocalCursorStep(cursorRef.current, 'simulator', 'scroll', 'Finished reading — scrolled back up', { dy: -scrollAmt });
+        } else if (cfg.readingPauses && actionCounterRef.current > 2 && Math.random() < 0.16) {
+          // Dead-zone resting (preview uses 8-15s; Android APK uses 15-90s completely still)
+          const restMs = randInt(8000, 15000);
+          setDeadZoneNow(true);
+          onLocalCursorStep(cursorRef.current, 'simulator', 'move', `Dead-zone rest (${Math.round(restMs / 1000)}s cursor still)`);
+          await sleep(restMs);
+          if (cancelled) return;
+          setDeadZoneNow(false);
         } else if (cfg.includeScroll && Math.random() < 0.35) {
           const dy = Math.random() < 0.5 ? 60 : -60;
           onLocalCursorStep(cursorRef.current, 'simulator', 'scroll', dy > 0 ? 'Scrolled down' : 'Scrolled up', { dy });
@@ -710,11 +792,13 @@ export function ActivitySimulator({
         ? 'On scheduled break'
         : isPlaylistIdle
           ? `Playlist idle · ${formatDuration(playlistStepSecLeft)}`
-          : readingNow
-            ? 'Reading pause'
-            : activePlaylistStep
-              ? `Playlist: ${activePlaylistStep.mode} · ${formatDuration(playlistStepSecLeft)}`
-              : `Running · ${formatDuration(elapsedSec)}`;
+          : deadZoneNow
+            ? 'Dead-zone rest (cursor still)'
+            : readingNow
+              ? 'Reading pause (scroll burst)'
+              : activePlaylistStep
+                ? `Playlist: ${activePlaylistStep.mode} · ${formatDuration(playlistStepSecLeft)}`
+                : `Running · ${formatDuration(elapsedSec)}`;
 
   const handleAddPlaylistStep = () => {
     const newStep: PlaylistStep = {
@@ -788,6 +872,57 @@ export function ActivitySimulator({
           </span>
         </div>
       </div>
+
+      {/* Preferred Workflows Quick Picker */}
+      {workflows.length > 0 && (
+        <section className="mb-6">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Preferred workflows
+            </h2>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="jk-accent-text text-xs font-semibold hover:underline"
+              >
+                + Edit or add in Settings
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {workflows.map((wf) => {
+              const selected = wf.id === activeWorkflowId;
+              return (
+                <button
+                  key={wf.id}
+                  type="button"
+                  onClick={() => onSelectWorkflow?.(wf)}
+                  className={`flex min-h-[68px] flex-col items-start justify-center rounded-xl border p-3 text-left transition-colors ${
+                    selected
+                      ? 'bg-white shadow-sm dark:bg-[#1B243B]'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-[#131A2D] dark:hover:bg-[#1B243B]'
+                  }`}
+                  style={selected ? { borderColor: wf.colorHex, borderWidth: 2 } : undefined}
+                >
+                  <div className="flex w-full items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: wf.colorHex }}
+                    />
+                    <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                      {wf.name}
+                    </span>
+                  </div>
+                  <span className="mt-1 pl-[18px] text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                    {wf.typingWpm} WPM · {wf.intervalMinSec}–{wf.intervalMaxSec}s
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Main Split: Live Stage + Controls */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_350px] lg:items-start">
@@ -1044,10 +1179,10 @@ export function ActivitySimulator({
               <button
                 type="button"
                 onClick={handleToggleRun}
-                className={`inline-flex h-10 items-center gap-2 rounded-lg px-5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex h-10 items-center gap-2 rounded-xl px-5 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   running
-                    ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white'
-                    : 'bg-teal-700 text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500'
+                    ? 'bg-rose-600 text-white hover:bg-rose-700'
+                    : 'jk-btn-primary'
                 }`}
               >
                 {running ? <Square className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}

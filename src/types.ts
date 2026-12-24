@@ -1,5 +1,20 @@
-export type AppTab = 'simulator' | 'replay' | 'scripts' | 'remote' | 'bridge';
+export type AppTab = 'simulator' | 'replay' | 'scripts' | 'remote' | 'settings' | 'bridge';
 export type ThemeMode = 'light' | 'dark';
+export type AccentTheme = 'joker' | 'cyan' | 'crimson' | 'emerald';
+
+export interface PreferredWorkflow {
+  id: string;
+  name: string;
+  mode: SimulatorConfig['mode'];
+  colorHex: string;
+  intervalMinSec: number;
+  intervalMaxSec: number;
+  durationMinutes: number;
+  typingWpm: number;
+  simulateTypos: boolean;
+  readingPauses: boolean;
+  scheduleEnabled: boolean;
+}
 
 export interface RoomPresence {
   laptops: number;
