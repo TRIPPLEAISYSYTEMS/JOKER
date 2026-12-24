@@ -16,7 +16,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="KeyGlide BT"
+        android:label="Joker BT"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.Dark.NoActionBar">
 
@@ -32,7 +32,7 @@
         </activity>
 
         <service
-            android:name=".KeyGlideHidService"
+            android:name=".JokerHidService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
     </application>

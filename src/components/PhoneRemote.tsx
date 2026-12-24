@@ -373,7 +373,7 @@ export function PhoneRemote({
           {standalone ? (
             <div className="flex items-center gap-3">
               <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
-                KeyGlide
+                Joker
               </h1>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 {connected ? 'Connected' : staticOffline ? 'No relay URL' : 'Reconnecting'}

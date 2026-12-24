@@ -1,4 +1,4 @@
-package com.keyglide.bthid
+package com.joker.bthid
 
 /**
  * Combined USB/Bluetooth HID Report Descriptor:

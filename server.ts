@@ -99,7 +99,7 @@ function resolveBaseUrl(req: express.Request): string {
 
 function buildBridgeScript(wsUrl: string, code: string): string {
   return `<#
-  KeyGlide Windows Local Bridge
+  Joker Windows Local Bridge
   Connects this Windows laptop to your paired phone and web simulator over WebSocket.
   Zero third-party packages required — uses built-in Windows .NET & user32.dll APIs.
 
@@ -125,7 +125,7 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 
-public class KeyGlideInput {
+public class JokerInput {
   [DllImport("user32.dll")]
   public static extern void mouse_event(int dwFlags, int dx, int dy, int dwData, int dwExtraInfo);
 
@@ -186,15 +186,15 @@ function Invoke-KeyCombo {
 
   if ($KeyName -eq "Win" -or ($Modifiers -and $Modifiers -contains "Win")) {
     # Windows key combo via keybd_event (VK_LWIN = 0x5B)
-    [KeyGlideInput]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
+    [JokerInput]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
     if ($KeyName -ne "Win" -and $KeyName.Length -eq 1) {
       $vk = [byte][char]$KeyName.ToUpper()
-      [KeyGlideInput]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
+      [JokerInput]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
       Start-Sleep -Milliseconds 30
-      [KeyGlideInput]::keybd_event($vk, 0, [KeyGlideInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+      [JokerInput]::keybd_event($vk, 0, [JokerInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
     }
     Start-Sleep -Milliseconds 30
-    [KeyGlideInput]::keybd_event(0x5B, 0, [KeyGlideInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    [JokerInput]::keybd_event(0x5B, 0, [JokerInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
     return
   }
 
@@ -207,7 +207,7 @@ function Invoke-KeyCombo {
 
 $wsUri = "$ServerUrl/ws?code=$RoomCode&role=bridge"
 Write-Host ""
-Write-Host "KeyGlide Bridge starting..." -ForegroundColor Cyan
+Write-Host "Joker Bridge starting..." -ForegroundColor Cyan
 Write-Host "  Room Code      : $RoomCode"
 Write-Host "  Endpoint       : $wsUri"
 Write-Host "  Remote Scripts : $(if ($AllowRemoteScripts) { 'Enabled (opt-in)' } else { 'Disabled (pass -AllowRemoteScripts to allow)' })"
@@ -217,7 +217,7 @@ Write-Host "  Safety         : Move cursor to top-left corner or press Ctrl+C to
 Write-Host ""
 
 # Keep system and display awake while unattended
-[KeyGlideInput]::SetThreadExecutionState([KeyGlideInput]::ES_CONTINUOUS -bor [KeyGlideInput]::ES_SYSTEM_REQUIRED -bor [KeyGlideInput]::ES_DISPLAY_REQUIRED) | Out-Null
+[JokerInput]::SetThreadExecutionState([JokerInput]::ES_CONTINUOUS -bor [JokerInput]::ES_SYSTEM_REQUIRED -bor [JokerInput]::ES_DISPLAY_REQUIRED) | Out-Null
 
 $ct = [System.Threading.CancellationToken]::None
 $buffer = New-Object byte[] 16384
@@ -244,41 +244,41 @@ try {
               $cur = [System.Windows.Forms.Cursor]::Position
               $dx = [int][Math]::Round([double]$msg.dx)
               $dy = [int][Math]::Round([double]$msg.dy)
-              [KeyGlideInput]::SetCursorPos($cur.X + $dx, $cur.Y + $dy) | Out-Null
+              [JokerInput]::SetCursorPos($cur.X + $dx, $cur.Y + $dy) | Out-Null
             }
             "mouse:abs" {
               $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
               $x = [int][Math]::Round([double]$msg.x * $bounds.Width)
               $y = [int][Math]::Round([double]$msg.y * $bounds.Height)
-              [KeyGlideInput]::SetCursorPos($x, $y) | Out-Null
+              [JokerInput]::SetCursorPos($x, $y) | Out-Null
             }
             "mouse:click" {
               if ($msg.state -eq "down") {
                 if ($msg.button -eq "right") {
-                  [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
+                  [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
                 } else {
-                  [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                  [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
                 }
               } elseif ($msg.state -eq "up") {
                 if ($msg.button -eq "right") {
-                  [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
+                  [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
                 } else {
-                  [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                  [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
                 }
               } elseif ($msg.button -eq "right") {
-                [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
+                [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
                 Start-Sleep -Milliseconds 25
-                [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
+                [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
               } elseif ($msg.button -eq "middle") {
-                [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0)
+                [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0)
                 Start-Sleep -Milliseconds 25
-                [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0)
+                [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0)
               } else {
                 $taps = if ($msg.double) { 2 } else { 1 }
                 for ($i = 0; $i -lt $taps; $i++) {
-                  [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                  [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
                   Start-Sleep -Milliseconds 20
-                  [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                  [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
                   if ($i -eq 0 -and $taps -eq 2) { Start-Sleep -Milliseconds 60 }
                 }
               }
@@ -286,7 +286,7 @@ try {
             "mouse:scroll" {
               $delta = [int][Math]::Round(-[double]$msg.dy * 2.5)
               if ($delta -ne 0) {
-                [KeyGlideInput]::mouse_event([KeyGlideInput]::MOUSEEVENTF_WHEEL, 0, 0, $delta, 0)
+                [JokerInput]::mouse_event([JokerInput]::MOUSEEVENTF_WHEEL, 0, 0, $delta, 0)
               }
             }
             "key:press" {
@@ -302,12 +302,12 @@ try {
               if (-not $AllowRemoteScripts) {
                 Write-Host "Blocked remote script '$($msg.title)'. Re-run with -AllowRemoteScripts to allow." -ForegroundColor Yellow
               } elseif ($msg.language -eq "powershell" -and $msg.code) {
-                $tmpFile = Join-Path $env:TEMP ("keyglide-run-" + [Guid]::NewGuid().ToString("N") + ".ps1")
+                $tmpFile = Join-Path $env:TEMP ("joker-run-" + [Guid]::NewGuid().ToString("N") + ".ps1")
                 Set-Content -Path $tmpFile -Value ([string]$msg.code) -Encoding UTF8
                 Write-Host "Launching PowerShell script: $($msg.title)" -ForegroundColor Cyan
                 Start-Process powershell -ArgumentList "-NoExit", "-ExecutionPolicy", "Bypass", "-File", $tmpFile
               } elseif ($msg.language -eq "bat" -and $msg.code) {
-                $tmpFile = Join-Path $env:TEMP ("keyglide-run-" + [Guid]::NewGuid().ToString("N") + ".bat")
+                $tmpFile = Join-Path $env:TEMP ("joker-run-" + [Guid]::NewGuid().ToString("N") + ".bat")
                 Set-Content -Path $tmpFile -Value ([string]$msg.code) -Encoding ASCII
                 Write-Host "Launching CMD batch script: $($msg.title)" -ForegroundColor Cyan
                 Start-Process cmd.exe -ArgumentList "/k", $tmpFile
@@ -327,7 +327,7 @@ try {
   }
 } finally {
   # Restore normal Windows sleep behavior on exit
-  [KeyGlideInput]::SetThreadExecutionState([KeyGlideInput]::ES_CONTINUOUS) | Out-Null
+  [JokerInput]::SetThreadExecutionState([JokerInput]::ES_CONTINUOUS) | Out-Null
   Write-Host "Bridge stopped. Normal sleep settings restored." -ForegroundColor Gray
 }
 `;
@@ -394,7 +394,7 @@ async function startServer() {
     const wsUrl = baseUrl.replace(/^http/, 'ws');
     const script = buildBridgeScript(wsUrl, rawCode);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="KeyGlide-Bridge-${rawCode}.ps1"`);
+    res.setHeader('Content-Disposition', `attachment; filename="Joker-Bridge-${rawCode}.ps1"`);
     res.send(script);
   });
 
@@ -678,7 +678,7 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`KeyGlide server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Joker server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

@@ -53,10 +53,10 @@ export function PWAInstallButton({
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4 dark:border-slate-800">
               <div>
                 <h2 id="pwa-install-title" className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                  Install KeyGlide
+                  Install Joker
                 </h2>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                  Run KeyGlide as a standalone app on your laptop or phone with offline caching.
+                  Run Joker as a standalone app on your laptop or phone with offline caching.
                 </p>
               </div>
               <button
@@ -87,7 +87,7 @@ export function PWAInstallButton({
                     Windows / macOS (Chrome or Edge)
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                    Click the install icon in the browser address bar, or open the browser menu and select <strong>Install KeyGlide</strong>.
+                    Click the install icon in the browser address bar, or open the browser menu and select <strong>Install Joker</strong>.
                   </p>
                 </div>
                 <div>

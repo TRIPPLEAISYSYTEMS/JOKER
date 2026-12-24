@@ -686,7 +686,7 @@ export function ActivitySimulator({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `KeyGlide-${config.mode}.ps1`;
+    a.download = `Joker-${config.mode}.ps1`;
     a.click();
     URL.revokeObjectURL(url);
   };

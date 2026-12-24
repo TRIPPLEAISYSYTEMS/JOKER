@@ -1,4 +1,4 @@
-package com.keyglide.bthid
+package com.joker.bthid
 
 import kotlinx.coroutines.delay
 import kotlin.random.Random
@@ -31,7 +31,7 @@ object HumanWorkflows {
     )
 
     suspend fun runExcelHumanWorkflow(
-        service: KeyGlideHidService,
+        service: JokerHidService,
         wpm: Int,
         typos: Boolean,
         onStep: (String) -> Unit
@@ -107,7 +107,7 @@ object HumanWorkflows {
     }
 
     suspend fun runPowerShellHumanWorkflow(
-        service: KeyGlideHidService,
+        service: JokerHidService,
         wpm: Int,
         typos: Boolean,
         onStep: (String) -> Unit
@@ -130,7 +130,7 @@ object HumanWorkflows {
     }
 
     suspend fun runMixedWorkSession(
-        service: KeyGlideHidService,
+        service: JokerHidService,
         wpm: Int,
         typos: Boolean,
         onStep: (String) -> Unit

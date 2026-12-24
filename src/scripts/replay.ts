@@ -135,7 +135,7 @@ export function buildReplayPowerShellScript(opts: ReplayScriptOptions): string {
   const safeTitle = opts.fileName.replace(/["`]/g, '');
 
   return `<#
-  KeyGlide File Replay — Character-by-Character Excel Typer
+  Joker File Replay — Character-by-Character Excel Typer
   Source File : ${safeTitle}
   Rows        : ${opts.rows.length}
   Layout      : ${opts.layout === 'grid' ? 'Tab across columns, Enter next row' : 'Down single column (Enter per row)'}
@@ -229,7 +229,7 @@ $json = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)
 $rows = @($json | ConvertFrom-Json)
 
 Write-Host ""
-Write-Host "KeyGlide File Replay — ${safeTitle}" -ForegroundColor Cyan
+Write-Host "Joker File Replay — ${safeTitle}" -ForegroundColor Cyan
 Write-Host "  Total rows : $($rows.Count)"
 Write-Host "  Speed      : $wpm WPM"
 Write-Host "  Action     : CLICK YOUR FIRST CELL IN EXCEL NOW!" -ForegroundColor Yellow
@@ -308,7 +308,7 @@ export const SAMPLE_PS_REPLAY: ParsedReplayData = {
   sheetNames: ['Lines'],
   activeSheet: 'Lines',
   rows: [
-    ['# KeyGlide System Health Check'],
+    ['# Joker System Health Check'],
     ['Get-Date -Format "yyyy-MM-dd HH:mm:ss"'],
     ['Get-ChildItem -File | Select-Object -First 10 Name, Length'],
     ['Get-PSDrive -PSProvider FileSystem | Select Name, Free'],

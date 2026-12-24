@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "KeyGlideBT"
+rootProject.name = "JokerBT"
 include(":app")

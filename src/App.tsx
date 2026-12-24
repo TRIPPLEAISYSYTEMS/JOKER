@@ -368,7 +368,7 @@ export default function App() {
             onClick={() => setActiveTab('simulator')}
             className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-white"
           >
-            KeyGlide
+            Joker
           </button>
 
           <nav className="hidden items-center gap-6 md:flex">
@@ -503,7 +503,7 @@ export default function App() {
       {/* Footer with Install & Appearance Controls */}
       <footer className="mt-12 border-t border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-4 py-5 text-xs text-slate-500 sm:px-6 lg:px-8 dark:text-slate-400">
-          <span>KeyGlide · Local input simulator &amp; phone remote</span>
+          <span>Joker · Local input simulator &amp; phone remote</span>
           <div className="flex flex-wrap items-center gap-3">
             <span>
               Session code:{' '}

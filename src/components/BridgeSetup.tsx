@@ -32,7 +32,7 @@ export function BridgeSetup({
 
   const effectiveWsUrl = resolveEffectiveWsUrl(relayUrl);
 
-  const runCommand = `powershell -ExecutionPolicy Bypass -File .\\KeyGlide-Bridge-${code}.ps1${
+  const runCommand = `powershell -ExecutionPolicy Bypass -File .\\Joker-Bridge-${code}.ps1${
     allowRemoteScripts ? ' -AllowRemoteScripts' : ''
   }`;
 
@@ -52,7 +52,7 @@ export function BridgeSetup({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `KeyGlide-Bridge-${code}.ps1`;
+    a.download = `Joker-Bridge-${code}.ps1`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -74,10 +74,10 @@ export function BridgeSetup({
             Connect to Windows desktop
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            Install KeyGlide as a standalone app on your laptop and Android phone, then run the lightweight PowerShell bridge on Windows to drive your real mouse, keyboard, Excel, and PowerShell windows.
+            Install Joker as a standalone app on your laptop and Android phone, then run the lightweight PowerShell bridge on Windows to drive your real mouse, keyboard, Excel, and PowerShell windows.
           </p>
         </div>
-        <PWAInstallButton variant="primary" label="Install KeyGlide app" />
+        <PWAInstallButton variant="primary" label="Install Joker app" />
       </div>
 
       {/* Live Connection Summary */}
@@ -143,7 +143,7 @@ export function BridgeSetup({
             type="text"
             value={relayDraft}
             onChange={(e) => setRelayDraft(e.target.value)}
-            placeholder="https://your-keyglide-relay.example.com"
+            placeholder="https://your-joker-relay.example.com"
             className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
           />
           <div className="flex items-center gap-2">
@@ -246,7 +246,7 @@ export function BridgeSetup({
           Standard web apps and PWAs cannot access Android&apos;s Bluetooth HID profile, so this repository also includes a full native Android Kotlin project at <code className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-900 dark:bg-slate-900 dark:text-teal-300">android-hid-app/</code> built on <code className="font-mono text-[11px]">BluetoothHidDevice</code> (Android 9+).
         </p>
         <p className="mt-1.5">
-          Push to GitHub and run the <strong>Build KeyGlide Bluetooth HID APK</strong> workflow in the <strong>Actions</strong> tab to download your ready-to-install <code className="font-mono text-[11px]">app-debug.apk</code> — it pairs straight to your laptop over Bluetooth with character-by-character typing, typo fixes, live Excel edits, new rows, and PowerShell runners.
+          Push to GitHub and run the <strong>Build Joker Bluetooth HID APK</strong> workflow in the <strong>Actions</strong> tab to download your ready-to-install <code className="font-mono text-[11px]">app-debug.apk</code> — it pairs straight to your laptop over Bluetooth with character-by-character typing, typo fixes, live Excel edits, new rows, and PowerShell runners.
         </p>
       </div>
     </div>

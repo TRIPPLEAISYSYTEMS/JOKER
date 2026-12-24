@@ -274,7 +274,7 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
     const a = document.createElement('a');
     a.href = url;
     const stem = data.fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
-    a.download = `KeyGlide-Replay-${stem}.ps1`;
+    a.download = `Joker-Replay-${stem}.ps1`;
     document.body.appendChild(a);
     a.click();
     a.remove();

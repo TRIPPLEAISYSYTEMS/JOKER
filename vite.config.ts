@@ -16,8 +16,8 @@ export default defineConfig(({command}) => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: './',
-          name: 'KeyGlide — Smart Input & Remote',
-          short_name: 'KeyGlide',
+          name: 'Joker — Smart Input & Remote',
+          short_name: 'Joker',
           description:
             'Simulate natural mouse and keyboard activity, run Excel and PowerShell scripts, and use your phone as a remote trackpad and keyboard.',
           theme_color: '#0F766E',

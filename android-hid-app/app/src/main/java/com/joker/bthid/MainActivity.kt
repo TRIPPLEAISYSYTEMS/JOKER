@@ -1,4 +1,4 @@
-package com.keyglide.bthid
+package com.joker.bthid
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
-    private var hidService: KeyGlideHidService? = null
+    private var hidService: JokerHidService? = null
     private var bound = false
     private var workflowJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            hidService = (service as KeyGlideHidService.LocalBinder).getService()
+            hidService = (service as JokerHidService.LocalBinder).getService()
             bound = true
             hidService?.setStatusListener { msg, _ ->
                 runOnUiThread { statusView.text = msg }
@@ -108,7 +108,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAndBindHidService() {
-        val intent = Intent(this, KeyGlideHidService::class.java)
+        val intent = Intent(this, JokerHidService::class.java)
         ContextCompat.startForegroundService(this, intent)
         bindService(intent, connection, Context.BIND_AUTO_CREATE)
     }
@@ -152,7 +152,7 @@ class MainActivity : AppCompatActivity() {
 
         // Header
         col.addView(TextView(this).apply {
-            text = "KeyGlide BT"
+            text = "Joker BT"
             textSize = 24f
             setTextColor(textPrimary)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -360,7 +360,7 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(workflowStatusView)
 
-        fun startWorkflow(label: String, runner: suspend (KeyGlideHidService, (String) -> Unit) -> Unit) {
+        fun startWorkflow(label: String, runner: suspend (JokerHidService, (String) -> Unit) -> Unit) {
             val svc = hidService ?: return
             if (!svc.isConnected()) {
                 workflowStatusView.text = "Not connected to a laptop over Bluetooth yet."

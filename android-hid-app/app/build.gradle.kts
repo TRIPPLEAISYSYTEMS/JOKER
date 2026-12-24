@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.keyglide.bthid"
+    namespace = "com.joker.bthid"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.keyglide.bthid"
+        applicationId = "com.joker.bthid"
         minSdk = 28 // BluetoothHidDevice requires Android 9 (API 28) or higher
         targetSdk = 35
         versionCode = 1

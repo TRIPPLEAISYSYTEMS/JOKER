@@ -1,1 +1,1 @@
-# KeyGlide Bluetooth HID ProGuard rules
+# Joker Bluetooth HID ProGuard rules

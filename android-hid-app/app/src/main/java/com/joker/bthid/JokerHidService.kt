@@ -1,4 +1,4 @@
-package com.keyglide.bthid
+package com.joker.bthid
 
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -23,7 +24,7 @@ import kotlin.math.max
 import kotlin.random.Random
 
 @SuppressLint("MissingPermission")
-class KeyGlideHidService : Service() {
+class JokerHidService : Service() {
 
     private val binder = LocalBinder()
     private val executor = Executors.newSingleThreadExecutor()
@@ -33,7 +34,7 @@ class KeyGlideHidService : Service() {
     private var statusListener: ((String, Boolean) -> Unit)? = null
 
     inner class LocalBinder : Binder() {
-        fun getService(): KeyGlideHidService = this@KeyGlideHidService
+        fun getService(): JokerHidService = this@JokerHidService
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -84,9 +85,9 @@ class KeyGlideHidService : Service() {
                 if (profile != BluetoothProfile.HID_DEVICE) return
                 hidDevice = proxy as BluetoothHidDevice
                 val sdp = BluetoothHidDeviceAppSdpSettings(
-                    "KeyGlide Mouse & Keyboard",
+                    "Joker Mouse & Keyboard",
                     "Smart Bluetooth HID mouse, keyboard & human workflow runner",
-                    "KeyGlide",
+                    "Joker",
                     BluetoothHidDevice.SUBCLASS1_COMBO,
                     HidDescriptors.KEYBOARD_MOUSE_DESCRIPTOR
                 )
@@ -227,25 +228,29 @@ class KeyGlideHidService : Service() {
     }
 
     private fun startForegroundWithNotification(text: String) {
-        val channelId = "keyglide_hid_channel"
+        val channelId = "joker_hid_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(
-                NotificationChannel(channelId, "KeyGlide Bluetooth HID", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(channelId, "Joker Bluetooth HID", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("KeyGlide BT Active")
+            .setContentTitle("Joker BT Active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .build()
-        startForeground(101, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } else {
+            startForeground(101, notification)
+        }
     }
 
     private fun acquireWakeLock() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KeyGlide::HidWakeLock").apply {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Joker::HidWakeLock").apply {
             acquire(6 * 60 * 60 * 1000L) // Keep alive up to 6 hours unattended
         }
     }

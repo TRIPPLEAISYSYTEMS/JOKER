@@ -54,7 +54,7 @@ export const SAFE_CONSOLE_COMMANDS: Array<{ cmd: string; output: string[] }> = [
       'Directory of C:\\Users\\Workspace\\Documents',
       '  Quarterly_Report.xlsx    184,320 bytes',
       '  Budget_Summary.xlsx       92,160 bytes',
-      '  KeyGlide-Bridge.ps1        8,940 bytes',
+      '  Joker-Bridge.ps1           8,940 bytes',
     ],
   },
   {
@@ -276,7 +276,7 @@ $stepEndsAt = (Get-Date).AddMinutes($playlist[0].Minutes)
     : '';
 
   return `<#
-  KeyGlide Unattended Script — ${modeLabel}
+  Joker Unattended Script — ${modeLabel}
   Duration  : ${config.durationMinutes === 0 ? 'Until stopped (Ctrl+C)' : `${config.durationMinutes} minute(s)`}
   Interval  : ${config.intervalMinSec}–${config.intervalMaxSec} seconds (randomized)
   KeepAwake : SetThreadExecutionState enabled (restores sleep automatically on exit)
@@ -422,7 +422,7 @@ export const BUILT_IN_SCRIPTS: ScriptTemplate[] = [
       { key: 'DURATION_MIN', label: 'Loop duration (min)', defaultValue: '30' },
     ],
     code: `<#
-  KeyGlide Excel Live Edit, Random Rows & Typo-Fix (Char-by-Char)
+  Joker Excel Live Edit, Random Rows & Typo-Fix (Char-by-Char)
   Types every digit, formula, and note one character at a time using SendKeys
   with realistic pauses and occasional typo + Backspace corrections.
   Keep Excel focused while running. Press Ctrl+C in PowerShell to stop.
@@ -594,7 +594,7 @@ try {
       { key: 'LOG_PATH', label: 'Log file path', defaultValue: '$HOME\\Documents\\winget-updates.log' },
     ],
     code: `<#
-  KeyGlide App Update Runner (Microsoft WinGet)
+  Joker App Update Runner (Microsoft WinGet)
   Set AUTO_UPGRADE to $false to check only, or $true to install updates.
 #>
 
@@ -639,7 +639,7 @@ if ($autoUpgrade) {
       { key: 'FLUSH_DNS', label: 'Flush DNS cache', defaultValue: '$true' },
     ],
     code: `<#
-  KeyGlide Windows System Health & Update Check
+  Joker Windows System Health & Update Check
   Safe built-in Windows maintenance checks. Run PowerShell as Administrator for DISM/SFC.
 #>
 
@@ -685,7 +685,7 @@ Write-Host "System maintenance check complete." -ForegroundColor Green`,
       { key: 'PAUSE_SEC', label: 'Seconds per step', defaultValue: '20' },
     ],
     code: `@echo off
-title KeyGlide Unattended CMD Console
+title Joker Unattended CMD Console
 cd /d "{{TARGET_DIR}}"
 
 :loop
@@ -744,7 +744,7 @@ goto loop`,
       { key: 'TARGET_DIR', label: 'Folder to inspect', defaultValue: '$HOME\\Documents' },
     ],
     code: `<#
-  KeyGlide Unattended PowerShell Keep-Awake Console
+  Joker Unattended PowerShell Keep-Awake Console
   Safe read-only commands + color rotation + native Windows keep-awake.
   Press Ctrl+C anytime to stop and restore normal sleep settings.
 #>
@@ -1069,7 +1069,7 @@ Public Sub ReviewRangeWithPacing()
         End If
     Next cell
 
-    MsgBox "Review complete. Verified " & formulaCount & " formula cells.", vbInformation, "KeyGlide Audit"
+    MsgBox "Review complete. Verified " & formulaCount & " formula cells.", vbInformation, "Joker Audit"
 End Sub`,
   },
   {
