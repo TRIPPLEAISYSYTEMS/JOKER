@@ -1,0 +1,6 @@
+{
+  "name": "KeyGlide",
+  "description": "Simulate natural mouse and keyboard activity, run Excel and PowerShell automation scripts, and pair your phone as a live wireless trackpad and keyboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
