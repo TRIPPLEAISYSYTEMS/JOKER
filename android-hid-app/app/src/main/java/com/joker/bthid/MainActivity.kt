@@ -46,6 +46,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -116,7 +119,15 @@ class MainActivity : AppCompatActivity() {
     private var scrollToBtOnSettings: Boolean = false
 
     // Workflows & simulator state
+    private var homeSubTab: String = "single" // "single" | "queue"
     private var workflows: List<WorkflowStore.PreferredWorkflow> = WorkflowStore.DEFAULTS
+    private var workflowQueue: MutableList<WorkflowStore.QueueItem> = ArrayList()
+    private var queueSettings: WorkflowStore.QueueSettings = WorkflowStore.QueueSettings()
+    private var queueRunning: Boolean = false
+    private var activeQueueIndex: Int = -1
+    private var activeQueueRound: Int = 1
+    private var lastQueueStatus: String = "Pick presets below (or tap Fill 20) and hit Start Queue."
+    private var queueStatusView: TextView? = null
     private var activeWorkflowId: String = "wf-excel"
     private var simMode: String = "excel"
     private var simIntervalMin: Int = 6
@@ -127,7 +138,7 @@ class MainActivity : AppCompatActivity() {
     private var simSafeShortcuts: Boolean = true
     private var simWorkHours: Boolean = false
     private var typingWpm: Int = 48
-    private var simulateTypos: Boolean = true
+    private var simulateTypos: Boolean = false
     private var lastSimStatus: String = "Ready — tap a workflow and hit Start."
 
     // Timer & battery
@@ -227,7 +238,9 @@ class MainActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
-        startAndBindHidService()
+        if (hasBluetoothConnectPermission()) {
+            startAndBindHidService()
+        }
         refreshPairedDevicesUi()
     }
 
@@ -284,6 +297,7 @@ class MainActivity : AppCompatActivity() {
         applyScreenWakeLock()
         rebuildShell()
         requestBluetoothPermissions()
+        maybeShowOnboarding()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -305,12 +319,14 @@ class MainActivity : AppCompatActivity() {
         simIntervalMin = prefs.getInt("default_int_min", 6)
         simIntervalMax = prefs.getInt("default_int_max", 18)
         simDurationMin = prefs.getInt("default_duration", 0)
-        simulateTypos = prefs.getBoolean("default_typos", true)
+        simulateTypos = false
         simScrollBack = prefs.getBoolean("default_scroll", true)
         simDeadZoneResting = prefs.getBoolean("default_deadzone", true)
         simSafeShortcuts = prefs.getBoolean("default_shortcuts", true)
         simWorkHours = prefs.getBoolean("default_workhours", false)
         workflows = WorkflowStore.loadAll(this)
+        workflowQueue = WorkflowStore.loadQueue(this).toMutableList()
+        queueSettings = WorkflowStore.loadQueueSettings(this)
         val savedWfId = prefs.getString("active_workflow_id", null)
         val chosen = workflows.firstOrNull { it.id == savedWfId } ?: workflows.first()
         activeWorkflowId = chosen.id
@@ -323,7 +339,7 @@ class MainActivity : AppCompatActivity() {
             .putInt("default_int_min", simIntervalMin)
             .putInt("default_int_max", simIntervalMax)
             .putInt("default_duration", simDurationMin)
-            .putBoolean("default_typos", simulateTypos)
+            .putBoolean("default_typos", false)
             .putBoolean("default_scroll", simScrollBack)
             .putBoolean("default_deadzone", simDeadZoneResting)
             .putBoolean("default_shortcuts", simSafeShortcuts)
@@ -338,7 +354,7 @@ class MainActivity : AppCompatActivity() {
         simIntervalMax = wf.intervalMaxSec
         simDurationMin = wf.durationMinutes
         typingWpm = wf.typingWpm
-        simulateTypos = wf.simulateTypos
+        simulateTypos = false
         simScrollBack = wf.scrollBack
         simDeadZoneResting = wf.deadZoneResting
         simSafeShortcuts = wf.safeShortcuts
@@ -535,11 +551,19 @@ class MainActivity : AppCompatActivity() {
         timerJob?.cancel()
         timerJob = null
         hidService?.setPaused(false)
+        if (dragLocked) {
+            dragLocked = false
+            hidService?.sendMouseReport(0, 0, 0, 0)
+        }
         workflowStartMs = 0L
+        queueRunning = false
+        activeQueueIndex = -1
         lastSimStatus = "Stopped — all Bluetooth input halted."
+        lastQueueStatus = "Queue stopped."
         lastReplayStatus = "Stopped."
         lastScriptStatus = "Stopped."
         simStatusView?.text = lastSimStatus
+        queueStatusView?.text = lastQueueStatus
         replayStatusView?.text = lastReplayStatus
         scriptStatusView?.text = lastScriptStatus
         pauseBtnRef?.text = "Pause"
@@ -689,14 +713,33 @@ class MainActivity : AppCompatActivity() {
         navLabels.clear()
         navIndicators.clear()
 
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            window.statusBarColor = p.card
-            window.navigationBarColor = p.card
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        WindowCompat.getInsetsController(window, window.decorView)?.apply {
+            isAppearanceLightStatusBars = !isDarkMode
+            isAppearanceLightNavigationBars = !isDarkMode
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(p.bg)
+            // Card color fills the safe-area behind status bar & bottom navigation bar seamlessly
+            setBackgroundColor(p.card)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            insets
         }
 
         // Accent rainbow hairline across top edge for vibrant Joker identity
@@ -758,6 +801,19 @@ class MainActivity : AppCompatActivity() {
         subRow.addView(telemetryView)
         brandCol.addView(subRow)
         header.addView(brandCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val helpBtn = makeBtn("?", p.surface, p.accentText, p.border, 20f) {
+            showOnboardingTutorial()
+        }.apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(36)
+            minimumHeight = dp(36)
+            minWidth = dp(36)
+            minimumWidth = dp(36)
+            setPadding(0, 0, 0, 0)
+            contentDescription = "Open feature tutorial"
+        }
+        header.addView(helpBtn, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) })
 
         headerPanicBtn = makeBtn("STOP", p.danger, Color.WHITE, p.dangerBorder, 20f) {
             panicStopAll()
@@ -833,6 +889,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(navBar)
 
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
         renderActiveTab()
     }
 
@@ -842,6 +899,7 @@ class MainActivity : AppCompatActivity() {
         container.removeAllViews()
 
         simStatusView = null
+        queueStatusView = null
         pauseBtnRef = null
         replayStatusView = null
         replayProgressBar = null
@@ -885,11 +943,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ============================== 1. HOME (SIMPLE RUNNER) ==============================
+    // ============================== 1. HOME (SINGLE + QUEUE MARATHON) ==============================
     private fun buildHomeTab(parent: LinearLayout, p: Palette) {
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val isQueue = homeSubTab == "queue"
+        modeRow.addView(
+            makeBtn(
+                "Single Run",
+                if (!isQueue) p.accent else p.card,
+                if (!isQueue) Color.WHITE else p.text,
+                if (!isQueue) p.accent else p.border,
+                22f
+            ) {
+                if (homeSubTab != "single") {
+                    homeSubTab = "single"
+                    renderActiveTab()
+                }
+            }.apply { minHeight = dp(40); minimumHeight = dp(40) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        modeRow.addView(
+            makeBtn(
+                "Queue (${workflowQueue.size})",
+                if (isQueue) p.accent else p.card,
+                if (isQueue) Color.WHITE else p.text,
+                if (isQueue) p.accent else p.border,
+                22f
+            ) {
+                if (homeSubTab != "queue") {
+                    homeSubTab = "queue"
+                    renderActiveTab()
+                }
+            }.apply { minHeight = dp(40); minimumHeight = dp(40) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f)
+        )
+        parent.addView(modeRow, cardMargin(12))
+
+        if (isQueue) {
+            buildQueueSection(parent, p)
+            return
+        }
+
         val wf = activeWorkflow()
         val wfColor = safeColor(wf.colorHex, p.accent)
-        val running = workflowJob?.isActive == true
+        val running = workflowJob?.isActive == true && !queueRunning
 
         // Vibrant Hero Action Card
         val hero = LinearLayout(this).apply {
@@ -1119,7 +1216,7 @@ class MainActivity : AppCompatActivity() {
                 intervalMaxSec = simIntervalMax,
                 durationMinutes = simDurationMin,
                 typingWpm = typingWpm,
-                simulateTypos = simulateTypos,
+                simulateTypos = false,
                 scrollBack = simScrollBack,
                 allowDeadZoneResting = simDeadZoneResting,
                 allowSafeShortcuts = simSafeShortcuts,
@@ -1130,6 +1227,7 @@ class MainActivity : AppCompatActivity() {
             lastSimStatus = "Running '${wf.name}' at $typingWpm WPM..."
             simStatusView?.text = lastSimStatus
             pauseBtnRef?.text = "Pause"
+            HumanWorkflows.clearSkipRequest()
             workflowJob = scope.launch(Dispatchers.IO) {
                 try {
                     HumanWorkflows.runSimulator(svc, cfg) { step ->
@@ -1147,6 +1245,453 @@ class MainActivity : AppCompatActivity() {
                             t.message ?: t.javaClass.simpleName,
                             "Check Bluetooth connection and retry."
                         )
+                    }
+                }
+            }
+            startWorkflowTimer()
+        }
+    }
+
+    // ============================== 1B. END-TO-END WORKFLOW QUEUE (MARATHON) ==============================
+    private fun buildQueueSection(parent: LinearLayout, p: Palette) {
+        val totalMin = workflowQueue.sumOf { it.durationMinutes }
+        val totalLabel = WorkflowStore.formatTotalMinutes(totalMin)
+        val targetLabel = if (queueSettings.targetTotalHours == 0) "1 pass ($totalLabel)" else "Loop for ${queueSettings.targetTotalHours}h"
+
+        // Hero Marathon Card
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = gradientCard(p.accent, Color.parseColor(if (isDarkMode) "#0F172A" else "#1E293B"), 36f)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        hero.addView(TextView(this).apply {
+            text = if (queueRunning) "MARATHON RUNNING · PASS $activeQueueRound" else "END-TO-END WORKFLOW QUEUE"
+            textSize = 10.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            letterSpacing = 0.08f
+        })
+        hero.addView(TextView(this).apply {
+            text = "${workflowQueue.size} Workflows · $totalLabel"
+            textSize = 22f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(2), 0, dp(2))
+        })
+        hero.addView(TextView(this).apply {
+            text = "Run mode: $targetLabel · Gap: ${queueSettings.gapMinSec}-${queueSettings.gapMaxSec}s"
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+        })
+
+        val statusTv = TextView(this).apply {
+            text = lastQueueStatus
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#CCFBF1"))
+            background = rounded(Color.parseColor("#55000000"), Color.TRANSPARENT, 18f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        queueStatusView = statusTv
+        hero.addView(statusTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+
+        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actionRow.addView(
+            makeBtn("Start Queue", Color.WHITE, Color.parseColor("#0F172A"), Color.TRANSPARENT, 20f) {
+                startWorkflowQueue()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(6) }
+        )
+        val pauseBtn = makeBtn(
+            if (hidService?.isPaused() == true) "Resume" else "Pause",
+            Color.parseColor("#44FFFFFF"),
+            Color.WHITE,
+            Color.parseColor("#66FFFFFF"),
+            20f
+        ) {
+            val svc = hidService ?: return@makeBtn
+            val nowPaused = svc.togglePause()
+            pauseBtnRef?.text = if (nowPaused) "Resume" else "Pause"
+            lastQueueStatus = if (nowPaused) "Queue paused." else "Queue resumed."
+            queueStatusView?.text = lastQueueStatus
+            updateTopTelemetry()
+        }
+        pauseBtnRef = pauseBtn
+        actionRow.addView(pauseBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = dp(6) })
+        actionRow.addView(
+            makeBtn("Skip", Color.parseColor("#44FFFFFF"), Color.WHITE, Color.parseColor("#66FFFFFF"), 20f) {
+                if (queueRunning) {
+                    HumanWorkflows.requestSkipCurrentStep()
+                    lastQueueStatus = "Skipping to next workflow..."
+                    queueStatusView?.text = lastQueueStatus
+                } else {
+                    Toast.makeText(this, "Queue isn't running", Toast.LENGTH_SHORT).show()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.72f).apply { marginEnd = dp(6) }
+        )
+        actionRow.addView(
+            makeBtn("Stop", p.danger, Color.WHITE, p.dangerBorder, 20f) {
+                panicStopAll()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.75f)
+        )
+        hero.addView(actionRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        parent.addView(hero, cardMargin(12))
+
+        // Marathon Target Hours & Gap Controls
+        val cfgCard = makeCard(p)
+        cfgCard.addView(TextView(this).apply {
+            text = "Total Marathon Duration"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+            setPadding(0, 0, 0, dp(6))
+        })
+        val hoursScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val hoursRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(0 to "Once", 2 to "2h", 4 to "4h", 6 to "6h", 8 to "8h", 12 to "12h").forEach { (h, label) ->
+            val on = queueSettings.targetTotalHours == h
+            hoursRow.addView(
+                makeBtn(
+                    label,
+                    if (on) p.accent else p.surface,
+                    if (on) Color.WHITE else p.text,
+                    if (on) p.accent else p.border,
+                    18f
+                ) {
+                    queueSettings = queueSettings.copy(targetTotalHours = h)
+                    WorkflowStore.saveQueueSettings(this, queueSettings)
+                    renderActiveTab()
+                }.apply { minHeight = dp(36); minimumHeight = dp(36); setPadding(dp(14), dp(4), dp(14), dp(4)) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+            )
+        }
+        hoursScroll.addView(hoursRow)
+        cfgCard.addView(hoursScroll)
+
+        cfgCard.addView(TextView(this).apply {
+            text = "Break Gap Between Workflows"
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        val gapRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            "15-45s" to (15 to 45),
+            "30-90s" to (30 to 90),
+            "1-3m" to (60 to 180)
+        ).forEachIndexed { idx, (label, pair) ->
+            val on = queueSettings.gapMinSec == pair.first && queueSettings.gapMaxSec == pair.second
+            gapRow.addView(
+                makeBtn(
+                    label,
+                    if (on) p.secondary else p.surface,
+                    if (on) Color.WHITE else p.text,
+                    if (on) p.secondary else p.border,
+                    18f
+                ) {
+                    queueSettings = queueSettings.copy(gapMinSec = pair.first, gapMaxSec = pair.second)
+                    WorkflowStore.saveQueueSettings(this, queueSettings)
+                    renderActiveTab()
+                }.apply { minHeight = dp(36); minimumHeight = dp(36) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (idx < 2) marginEnd = dp(6) }
+            )
+        }
+        cfgCard.addView(gapRow)
+        parent.addView(cfgCard, cardMargin(12))
+
+        // Ordered Queue Card
+        val queueCard = makeCard(p)
+        val qHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        qHeader.addView(TextView(this).apply {
+            text = "Queued Order (${workflowQueue.size} steps)"
+            textSize = 14.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (workflowQueue.isNotEmpty()) {
+            qHeader.addView(TextView(this).apply {
+                text = "Clear"
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(p.dangerBorder)
+                setPadding(dp(8), dp(4), dp(4), dp(4))
+                setOnClickListener {
+                    workflowQueue.clear()
+                    WorkflowStore.saveQueue(this@MainActivity, workflowQueue)
+                    renderActiveTab()
+                }
+            })
+        }
+        queueCard.addView(qHeader)
+
+        val quickFillRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(10))
+        }
+        quickFillRow.addView(
+            makeBtn("Fill 20 Presets", withAlpha(p.accent, 38), p.text, p.accent, 18f) {
+                workflowQueue = WorkflowStore.QUEUE_PRESETS.take(20).map {
+                    WorkflowStore.queueItemFromWorkflow(it)
+                }.toMutableList()
+                WorkflowStore.saveQueue(this, workflowQueue)
+                Toast.makeText(this, "Loaded 20 workflows end-to-end!", Toast.LENGTH_SHORT).show()
+                renderActiveTab()
+            }.apply { minHeight = dp(38); minimumHeight = dp(38) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f).apply { marginEnd = dp(8) }
+        )
+        quickFillRow.addView(
+            makeBtn("Random 20", withAlpha(p.highlight, 38), p.text, p.highlight, 18f) {
+                workflowQueue = WorkflowStore.QUEUE_PRESETS.shuffled().take(20).map {
+                    WorkflowStore.queueItemFromWorkflow(it)
+                }.toMutableList()
+                WorkflowStore.saveQueue(this, workflowQueue)
+                Toast.makeText(this, "Shuffled 20 workflows into queue!", Toast.LENGTH_SHORT).show()
+                renderActiveTab()
+            }.apply { minHeight = dp(38); minimumHeight = dp(38) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        queueCard.addView(quickFillRow)
+
+        if (workflowQueue.isEmpty()) {
+            queueCard.addView(TextView(this).apply {
+                text = "Your queue is empty. Tap Fill 20 Presets above or add individual workflows below."
+                textSize = 12f
+                setTextColor(p.muted)
+                setPadding(0, dp(4), 0, dp(4))
+            })
+        } else {
+            workflowQueue.forEachIndexed { idx, item ->
+                val c = safeColor(item.colorHex, p.accent)
+                val isCurrent = queueRunning && activeQueueIndex == idx
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(
+                        if (isCurrent) withAlpha(c, 42) else p.surface,
+                        if (isCurrent) c else p.border,
+                        20f,
+                        if (isCurrent) 3 else 1
+                    )
+                    setPadding(dp(12), dp(9), dp(10), dp(9))
+                }
+                val top = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                top.addView(TextView(this).apply {
+                    text = "${idx + 1}."
+                    textSize = 12f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(p.muted)
+                }, LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT))
+                top.addView(View(this).apply {
+                    background = rounded(c, Color.TRANSPARENT, 99f)
+                }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+                top.addView(TextView(this).apply {
+                    text = item.name + if (isCurrent) " · NOW" else ""
+                    textSize = 12.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(if (isCurrent) c else p.text)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                top.addView(TextView(this).apply {
+                    text = "${item.durationMinutes}m"
+                    textSize = 11.5f
+                    typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(c)
+                })
+                row.addView(top)
+
+                val controls = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(26), dp(6), 0, 0)
+                }
+                controls.addView(TextView(this).apply {
+                    text = item.modeLabel()
+                    textSize = 10.5f
+                    setTextColor(p.muted)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                fun miniBtn(txt: String, onTap: () -> Unit): TextView = TextView(this).apply {
+                    text = txt
+                    textSize = 11.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(p.text)
+                    gravity = Gravity.CENTER
+                    background = rounded(p.card, p.border, 12f, 1)
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    setOnClickListener { onTap() }
+                }
+                controls.addView(miniBtn("-5m") {
+                    workflowQueue[idx] = item.copy(durationMinutes = (item.durationMinutes - 5).coerceAtLeast(1))
+                    WorkflowStore.saveQueue(this, workflowQueue)
+                    renderActiveTab()
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+                controls.addView(miniBtn("+5m") {
+                    workflowQueue[idx] = item.copy(durationMinutes = (item.durationMinutes + 5).coerceAtMost(240))
+                    WorkflowStore.saveQueue(this, workflowQueue)
+                    renderActiveTab()
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                controls.addView(miniBtn("↑") {
+                    if (idx > 0) {
+                        val tmp = workflowQueue[idx - 1]
+                        workflowQueue[idx - 1] = workflowQueue[idx]
+                        workflowQueue[idx] = tmp
+                        WorkflowStore.saveQueue(this, workflowQueue)
+                        renderActiveTab()
+                    }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+                controls.addView(miniBtn("↓") {
+                    if (idx < workflowQueue.lastIndex) {
+                        val tmp = workflowQueue[idx + 1]
+                        workflowQueue[idx + 1] = workflowQueue[idx]
+                        workflowQueue[idx] = tmp
+                        WorkflowStore.saveQueue(this, workflowQueue)
+                        renderActiveTab()
+                    }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+                controls.addView(miniBtn("×") {
+                    workflowQueue.removeAt(idx)
+                    WorkflowStore.saveQueue(this, workflowQueue)
+                    renderActiveTab()
+                }.apply { setTextColor(p.dangerBorder) })
+
+                row.addView(controls)
+                queueCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
+            }
+        }
+        parent.addView(queueCard, cardMargin(12))
+
+        // Available Presets Picker (Custom Preferred Workflows + 24 Built-in Presets)
+        val allPresets = workflows + WorkflowStore.QUEUE_PRESETS
+        val pickerCard = makeCard(p)
+        pickerCard.addView(TextView(this).apply {
+            text = "Add from Presets (${allPresets.size} available)"
+            textSize = 14.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+        pickerCard.addView(TextView(this).apply {
+            text = "Tap + Add to append any preset to your queue (duplicates allowed)."
+            textSize = 11.5f
+            setTextColor(p.muted)
+            setPadding(0, dp(2), 0, dp(10))
+        })
+
+        for (preset in allPresets) {
+            val c = safeColor(preset.colorHex, p.accent)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(p.surface, p.border, 18f, 1)
+                setPadding(dp(12), dp(8), dp(10), dp(8))
+            }
+            row.addView(View(this).apply {
+                background = rounded(c, Color.TRANSPARENT, 99f)
+            }, LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(10) })
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(TextView(this).apply {
+                text = preset.name
+                textSize = 13f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(p.text)
+            })
+            val durText = when {
+                preset.durationMinutes > 0 -> "${preset.durationMinutes}m"
+                preset.durationMinutes < 0 -> "25m"
+                else -> "20m"
+            }
+            info.addView(TextView(this).apply {
+                text = "${preset.modeLabel()} · ${preset.typingWpm} WPM · $durText"
+                textSize = 11f
+                setTextColor(p.muted)
+            })
+            row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            row.addView(
+                makeBtn("+ Add", withAlpha(c, 36), p.text, c, 16f) {
+                    workflowQueue.add(WorkflowStore.queueItemFromWorkflow(preset))
+                    WorkflowStore.saveQueue(this, workflowQueue)
+                    Toast.makeText(this, "Added '${preset.name}' (#${workflowQueue.size})", Toast.LENGTH_SHORT).show()
+                    renderActiveTab()
+                }.apply {
+                    minHeight = dp(34)
+                    minimumHeight = dp(34)
+                    setPadding(dp(12), dp(4), dp(12), dp(4))
+                }
+            )
+            pickerCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
+        }
+        parent.addView(pickerCard, cardMargin(14))
+    }
+
+    private fun startWorkflowQueue() {
+        val svc = hidService ?: return
+        if (workflowQueue.isEmpty()) {
+            Toast.makeText(this, "Add at least 1 workflow preset first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!svc.isConnected()) {
+            lastQueueStatus = "Connect your PC in Settings -> Bluetooth first."
+            queueStatusView?.text = lastQueueStatus
+            ErrorLogger.report(
+                this,
+                "BT_DISCONNECTED",
+                "Cannot start workflow queue",
+                "No PC is currently connected over Bluetooth HID.",
+                "Open Settings -> Bluetooth, pick your paired laptop, and tap Connect."
+            )
+            return
+        }
+        val snapshot = workflowQueue.toList()
+        val settingsSnap = queueSettings
+        val label = if (settingsSnap.targetTotalHours > 0) "${settingsSnap.targetTotalHours}h Marathon Queue" else "${snapshot.size}-Step Queue"
+        confirmSafeTargetAndRun(label) {
+            svc.setPaused(false)
+            workflowJob?.cancel()
+            queueRunning = true
+            activeQueueIndex = 0
+            activeQueueRound = 1
+            lastQueueStatus = "Starting ${snapshot.size} workflows end-to-end..."
+            queueStatusView?.text = lastQueueStatus
+            pauseBtnRef?.text = "Pause"
+            workflowJob = scope.launch(Dispatchers.IO) {
+                try {
+                    HumanWorkflows.runWorkflowQueue(svc, snapshot, settingsSnap) { prog ->
+                        runOnUiThread {
+                            val idxChanged = prog.stepIndex != activeQueueIndex || prog.round != activeQueueRound
+                            activeQueueIndex = prog.stepIndex
+                            activeQueueRound = prog.round
+                            lastQueueStatus = prog.statusText
+                            queueStatusView?.text = prog.statusText
+                            if (idxChanged && activeTab == AppTab.HOME && homeSubTab == "queue") {
+                                renderActiveTab()
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (t !is kotlinx.coroutines.CancellationException) {
+                        ErrorLogger.report(
+                            this@MainActivity,
+                            "QUEUE",
+                            "Workflow queue stopped by error",
+                            t.message ?: t.javaClass.simpleName,
+                            "Check Bluetooth connection and restart the queue."
+                        )
+                    }
+                } finally {
+                    val finishedJob = coroutineContext[kotlinx.coroutines.Job]
+                    runOnUiThread {
+                        if (workflowJob === finishedJob) {
+                            queueRunning = false
+                            activeQueueIndex = -1
+                            updateTopTelemetry()
+                        }
                     }
                 }
             }
@@ -1195,7 +1740,7 @@ class MainActivity : AppCompatActivity() {
             val rows = pf.rowsFor(selectedSheetName)
             val cols = if (replayColumnMode) 1 else (rows.maxOfOrNull { it.size } ?: 1)
             val chars = FileReplayEngine.countChars(rows)
-            val estSec = FileReplayEngine.estimateSeconds(rows, typingWpm, simulateTypos)
+            val estSec = FileReplayEngine.estimateSeconds(rows, typingWpm, false)
             val estStr = if (estSec < 60) "${estSec}s" else "${estSec / 60}m ${estSec % 60}s"
 
             card.addView(TextView(this).apply {
@@ -1296,9 +1841,9 @@ class MainActivity : AppCompatActivity() {
                         rows,
                         replayColumnMode,
                         typingWpm,
-                        simulateTypos,
+                        simulateTypos = false,
                         replayCountdownSec,
-                        exactMode = isScriptFile,
+                        exactMode = true,
                         skipComments = isScriptFile
                     ) { msg ->
                         runOnUiThread {
@@ -1403,7 +1948,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(p.text)
         })
         guardText.addView(TextView(this).apply {
-            text = "0 typos on commands/formulas · auto key-up retry · # comments skipped"
+            text = "0 simulated typos · clean Shift sequencing · # comments skipped"
             textSize = 11f
             setTextColor(p.muted)
         })
@@ -1428,7 +1973,9 @@ class MainActivity : AppCompatActivity() {
                         svc.sendKeySuspend(HidDescriptors.KEY_CAPS_LOCK, 0)
                     }
                     delay(120L)
-                    runOnUiThread { renderActiveTab() }
+                    if (!isFinishing && !isDestroyed) {
+                        runOnUiThread { renderActiveTab() }
+                    }
                 }
             }.apply {
                 minHeight = dp(36)
@@ -1619,24 +2166,38 @@ class MainActivity : AppCompatActivity() {
                         }
                         scriptStatusView?.text = lastScriptStatus
                         workflowJob = scope.launch(Dispatchers.IO) {
-                            if (item.isMousePattern) {
-                                svc.runMousePattern(item.payload)
-                            } else {
-                                svc.ensureCapsLockOff()
-                                svc.typeTextHuman(
-                                    effectivePayload,
-                                    typingWpm,
-                                    simulateTypos = false,
-                                    exactMode = true
-                                )
-                                if (item.pressEnter) {
-                                    delay(90L)
-                                    svc.sendKeySuspend(HidDescriptors.KEY_ENTER)
+                            try {
+                                if (item.isMousePattern) {
+                                    svc.runMousePattern(item.payload)
+                                } else {
+                                    svc.ensureCapsLockOff()
+                                    svc.typeTextHuman(
+                                        effectivePayload,
+                                        typingWpm,
+                                        simulateTypos = false,
+                                        exactMode = true
+                                    )
+                                    if (item.pressEnter) {
+                                        delay(90L)
+                                        svc.sendKeySuspend(HidDescriptors.KEY_ENTER)
+                                    }
                                 }
-                            }
-                            runOnUiThread {
-                                lastScriptStatus = "Done: ${item.title}"
-                                scriptStatusView?.text = lastScriptStatus
+                                if (!isFinishing && !isDestroyed) {
+                                    runOnUiThread {
+                                        lastScriptStatus = "Done: ${item.title}"
+                                        scriptStatusView?.text = lastScriptStatus
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                if (t !is kotlinx.coroutines.CancellationException) {
+                                    ErrorLogger.report(
+                                        this@MainActivity,
+                                        "CATALOG",
+                                        "Catalog action failed",
+                                        t.message ?: t.javaClass.simpleName,
+                                        "Check Bluetooth connection and retry."
+                                    )
+                                }
                             }
                         }
                         startWorkflowTimer()
@@ -1878,9 +2439,11 @@ class MainActivity : AppCompatActivity() {
                         svc.typeTextHuman(selected.quickCommand, typingWpm, simulateTypos = false, exactMode = true)
                         delay(80L)
                         svc.sendKeySuspend(HidDescriptors.KEY_ENTER)
-                        runOnUiThread {
-                            lastScriptStatus = "Command sent cleanly + Enter."
-                            scriptStatusView?.text = lastScriptStatus
+                        if (!isFinishing && !isDestroyed) {
+                            runOnUiThread {
+                                lastScriptStatus = "Command sent cleanly + Enter."
+                                scriptStatusView?.text = lastScriptStatus
+                            }
                         }
                     }
                 },
@@ -2106,7 +2669,7 @@ class MainActivity : AppCompatActivity() {
             makeBtn("Type Text", p.accent, Color.WHITE, Color.TRANSPARENT, 18f) {
                 val msg = input.text.toString()
                 if (msg.isNotEmpty()) {
-                    scope.launch(Dispatchers.IO) { hidService?.typeTextHuman(msg, typingWpm, simulateTypos) }
+                    scope.launch(Dispatchers.IO) { hidService?.typeTextHuman(msg, typingWpm, simulateTypos = false, exactMode = true) }
                     lastLen = 0
                     input.setText("")
                 }
@@ -2115,24 +2678,40 @@ class MainActivity : AppCompatActivity() {
         )
         typeRow.addView(
             makeBtn("Enter", p.surface, p.text, p.border, 18f) {
-                hidService?.sendKey(HidDescriptors.KEY_ENTER, activeMods.toByte())
+                val mods = activeMods.toByte()
                 activeMods = 0
+                scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_ENTER, mods) }
                 renderActiveTab()
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = dp(6) }
         )
         typeRow.addView(
-            makeBtn("Bksp", p.surface, p.text, p.border, 18f) { hidService?.sendKey(HidDescriptors.KEY_BACKSPACE) },
+            makeBtn("Bksp", p.surface, p.text, p.border, 18f) {
+                scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_BACKSPACE) }
+            },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f)
         )
         kbCard.addView(typeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
 
         val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf(
-            "Tab" to { hidService?.sendKey(HidDescriptors.KEY_TAB, activeMods.toByte()) ?: Unit },
-            "Esc" to { hidService?.sendKey(HidDescriptors.KEY_ESC) ?: Unit },
-            "Ctrl+S" to { hidService?.sendKey(HidDescriptors.KEY_S, HidDescriptors.MOD_LEFT_CTRL) ?: Unit },
-            "Alt+Tab" to { hidService?.sendKey(HidDescriptors.KEY_TAB, HidDescriptors.MOD_LEFT_ALT) ?: Unit }
+            "Tab" to {
+                val mods = activeMods.toByte()
+                scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_TAB, mods) }
+                Unit
+            },
+            "Esc" to {
+                scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_ESC) }
+                Unit
+            },
+            "Ctrl+S" to {
+                scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_S, HidDescriptors.MOD_LEFT_CTRL) }
+                Unit
+            },
+            "Alt+Tab" to {
+                scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_TAB, HidDescriptors.MOD_LEFT_ALT) }
+                Unit
+            }
         ).forEachIndexed { idx, (label, action) ->
             quickRow.addView(
                 makeBtn(label, p.surface, p.text, p.border, 18f) { action() },
@@ -2159,7 +2738,9 @@ class MainActivity : AppCompatActivity() {
                 scope.launch(Dispatchers.IO) {
                     hidService?.sendKeySuspend(HidDescriptors.KEY_CAPS_LOCK, 0)
                     delay(120L)
-                    runOnUiThread { renderActiveTab() }
+                    if (!isFinishing && !isDestroyed) {
+                        runOnUiThread { renderActiveTab() }
+                    }
                 }
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
@@ -2307,7 +2888,7 @@ class MainActivity : AppCompatActivity() {
                 makeBtn("Delete", p.danger, Color.WHITE, Color.TRANSPARENT, 16f) {
                     workflows = WorkflowStore.delete(this, item.id)
                     if (activeWorkflowId == item.id) {
-                        applyWorkflowFields(workflows.first(), save = true)
+                        workflows.firstOrNull()?.let { applyWorkflowFields(it, save = true) }
                     }
                     renderActiveTab()
                 }.apply {
@@ -2352,10 +2933,11 @@ class MainActivity : AppCompatActivity() {
         genCard.addView(wpmLabel)
         genCard.addView(SeekBar(this).apply {
             max = 88
-            progress = typingWpm - 22
+            progress = (typingWpm - 22).coerceIn(0, 88)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    typingWpm = 22 + value
+                    if (!fromUser) return
+                    typingWpm = (22 + value).coerceIn(22, 110)
                     wpmLabel.text = "Default typing speed: $typingWpm WPM"
                     saveDefaultSimPrefs()
                 }
@@ -2423,16 +3005,6 @@ class MainActivity : AppCompatActivity() {
                 keepScreenAwake = checked
                 prefs.edit().putBoolean("keep_screen_awake", checked).apply()
                 applyScreenWakeLock()
-            }
-        })
-
-        genCard.addView(CheckBox(this).apply {
-            text = "QWERTY typos + 300-600ms pause + Backspace"
-            isChecked = simulateTypos
-            setTextColor(p.text)
-            setOnCheckedChangeListener { _, checked ->
-                simulateTypos = checked
-                saveDefaultSimPrefs()
             }
         })
 
@@ -2528,10 +3100,20 @@ class MainActivity : AppCompatActivity() {
         )
         btActions.addView(
             makeBtn("Pair New", p.surface, p.text, p.border, 18f) {
-                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+                try {
+                    val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+                    }
+                    startActivity(intent)
+                } catch (e: SecurityException) {
+                    ErrorLogger.report(
+                        this,
+                        "PERMISSION",
+                        "Bluetooth discoverable blocked",
+                        e.message ?: "Missing Bluetooth permission to become discoverable.",
+                        "Grant Nearby devices / Bluetooth permission in Android Settings."
+                    )
                 }
-                startActivity(intent)
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
         )
@@ -2652,7 +3234,312 @@ class MainActivity : AppCompatActivity() {
         errCard.addView(errBtns, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         parent.addView(errCard, cardMargin())
 
+        // --- F. Help & Onboarding Tutorial ---
+        val guideCard = makeCard(p)
+        val guideRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val guideCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        guideCol.addView(TextView(this).apply {
+            text = "Help & Feature Tutorial"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+        guideCol.addView(TextView(this).apply {
+            text = "Replay the 7-step tour covering Bluetooth setup, Queue Marathon, 1,000 scripts, Replay, Remote, and Safety alerts."
+            textSize = 11.5f
+            setTextColor(p.muted)
+            setPadding(0, dp(3), dp(8), 0)
+        })
+        guideRow.addView(guideCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        guideRow.addView(makeBtn("Start Tour", p.accent, Color.WHITE, Color.TRANSPARENT, 18f) {
+            showOnboardingTutorial()
+        }.apply {
+            minHeight = dp(40)
+            minimumHeight = dp(40)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        })
+        guideCard.addView(guideRow)
+        parent.addView(guideCard, cardMargin())
+
         refreshPairedDevicesUi()
+    }
+
+    private fun maybeShowOnboarding() {
+        if (!prefs.getBoolean("onboarding_completed_v1", false)) {
+            rootScroll?.post {
+                if (!isFinishing && !isDestroyed) {
+                    showOnboardingTutorial()
+                }
+            }
+        }
+    }
+
+    private data class OnboardingStep(
+        val badge: String,
+        val title: String,
+        val subtitle: String,
+        val colorHex: String,
+        val bullets: List<String>
+    )
+
+    private fun showOnboardingTutorial() {
+        val p = palette()
+        val steps = listOf(
+            OnboardingStep(
+                badge = "WELCOME",
+                title = "Welcome to Joker BT",
+                subtitle = "100% on-phone Bluetooth HID keyboard & mouse simulation.",
+                colorHex = "#8B5CF6",
+                bullets = listOf(
+                    "Runs directly on your Android phone with no PC driver, relay server, or cables needed.",
+                    "Foreground service keeps Bluetooth alive during long sessions with live battery and status info.",
+                    "Tap the ? button in the top bar anytime to reopen this quick guide."
+                )
+            ),
+            OnboardingStep(
+                badge = "BLUETOOTH",
+                title = "Pair & Connect Your PC",
+                subtitle = "Set up your paired Windows or Mac computer in seconds.",
+                colorHex = "#06B6D4",
+                bullets = listOf(
+                    "Go to Settings → Bluetooth & Paired PC, pick your PC from the paired list, and tap Connect.",
+                    "Use Pair New to make your phone discoverable or Reset HID Profile if a PC was paired before installing Joker.",
+                    "If pairing or connecting fails, Notification Center alerts explain the exact reason and fix."
+                )
+            ),
+            OnboardingStep(
+                badge = "HOME TAB",
+                title = "Single Run & Queue Marathon",
+                subtitle = "Natural desktop activity or hours-long preset chains.",
+                colorHex = "#10B981",
+                bullets = listOf(
+                    "Single Run blends curved Bezier mouse paths, variable scroll bursts, dead-zone rests, and safe shortcuts.",
+                    "Queue Marathon lets you stack 20+ presets to run end-to-end for 2h to 12h with automatic break gaps.",
+                    "Use Pause, Skip, or the red STOP button in the top bar to halt input immediately."
+                )
+            ),
+            OnboardingStep(
+                badge = "SCRIPTS TAB",
+                title = "1,000-Option Scripts Library",
+                subtitle = "Clean, researched commands across 5 categories.",
+                colorHex = "#F59E0B",
+                bullets = listOf(
+                    "Choose from Excel (250), CMD (250), PowerShell (250), Mouse (150), and Tests (100).",
+                    "Caps Lock LED detection keeps uppercase/lowercase accurate so commands never get mangled.",
+                    "Anti-repeat shuffling and clean exact typing deliver zero typos and accurate upper/lowercase."
+                )
+            ),
+            OnboardingStep(
+                badge = "REPLAY TAB",
+                title = "File Replay (.xlsx, .csv, .ps1, .bat)",
+                subtitle = "Stream local files straight from your phone.",
+                colorHex = "#EC4899",
+                bullets = listOf(
+                    "Pick any spreadsheet or script saved on your phone to replay rows or commands step-by-step.",
+                    "Skips comment lines automatically, shows a live progress bar, and paces typing smoothly.",
+                    "Always focus a safe target window before starting blind Bluetooth typing."
+                )
+            ),
+            OnboardingStep(
+                badge = "REMOTE TAB",
+                title = "Remote Trackpad & Live Typing",
+                subtitle = "Turn your phone into a wireless desk controller.",
+                colorHex = "#3B82F6",
+                bullets = listOf(
+                    "Touchpad supports smooth movement, tap-to-click, right-click, double-click, drag lock, and scrolling.",
+                    "Send modifier combos (Ctrl, Alt, Win, Shift), quick shortcuts, or type text char-by-char.",
+                    "Great for focusing the right PC window right before starting a script or marathon."
+                )
+            ),
+            OnboardingStep(
+                badge = "SETTINGS TAB",
+                title = "Themes, Workflows & Alerts",
+                subtitle = "Personalize Joker and monitor connection health.",
+                colorHex = "#E11D48",
+                bullets = listOf(
+                    "Switch Dark or Light mode and choose Joker, Cyan, Crimson, or Emerald accent palettes.",
+                    "Create, edit, or delete preferred workflows and toggle safe-target checks and default speeds.",
+                    "Inspect, copy, share, or test popup alerts inside Error Log & Alerts."
+                )
+            )
+        )
+
+        var stepIdx = 0
+        val dialog = AlertDialog.Builder(this).create()
+        val markDone = {
+            prefs.edit().putBoolean("onboarding_completed_v1", true).apply()
+        }
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(p.card, p.border, 24f, 1)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val badgeView = TextView(this).apply {
+            textSize = 10.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        topRow.addView(badgeView)
+        topRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val counterView = TextView(this).apply {
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.muted)
+        }
+        topRow.addView(counterView)
+        wrapper.addView(topRow)
+
+        val titleView = TextView(this).apply {
+            textSize = 19f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+            setPadding(0, dp(12), 0, dp(2))
+        }
+        wrapper.addView(titleView)
+
+        val subtitleView = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(p.muted)
+            setPadding(0, 0, 0, dp(12))
+        }
+        wrapper.addView(subtitleView)
+
+        val bulletsScroll = ScrollView(this)
+        val bulletsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(p.surface, p.border, 16f, 1)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        bulletsScroll.addView(bulletsBox)
+        wrapper.addView(
+            bulletsScroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+
+        val dotsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, dp(14))
+        }
+        wrapper.addView(dotsRow)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        lateinit var renderStep: () -> Unit
+
+        val skipBtn = makeBtn("Skip", p.surface, p.muted, p.border, 16f) {
+            markDone()
+            dialog.dismiss()
+        }.apply {
+            minHeight = dp(42)
+            minimumHeight = dp(42)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val backBtn = makeBtn("Back", p.surface, p.text, p.border, 16f) {
+            if (stepIdx > 0) {
+                stepIdx--
+                renderStep()
+            }
+        }.apply {
+            minHeight = dp(42)
+            minimumHeight = dp(42)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val nextBtn = makeBtn("Next", p.accent, Color.WHITE, Color.TRANSPARENT, 16f) {
+            if (stepIdx < steps.lastIndex) {
+                stepIdx++
+                renderStep()
+            } else {
+                markDone()
+                dialog.dismiss()
+            }
+        }.apply {
+            minHeight = dp(42)
+            minimumHeight = dp(42)
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+        }
+
+        btnRow.addView(skipBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+        btnRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        btnRow.addView(backBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+        btnRow.addView(nextBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        wrapper.addView(btnRow)
+
+        renderStep = {
+            val s = steps[stepIdx]
+            val accentCol = Color.parseColor(s.colorHex)
+            badgeView.text = s.badge
+            badgeView.background = rounded(accentCol, Color.TRANSPARENT, 99f)
+            counterView.text = "${stepIdx + 1} / ${steps.size}"
+            titleView.text = s.title
+            subtitleView.text = s.subtitle
+
+            bulletsBox.removeAllViews()
+            s.bullets.forEachIndexed { idx, line ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    setPadding(0, if (idx == 0) 0 else dp(9), 0, 0)
+                }
+                val dot = View(this).apply {
+                    background = rounded(accentCol, Color.TRANSPARENT, 99f)
+                }
+                row.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                    topMargin = dp(6)
+                    marginEnd = dp(10)
+                })
+                row.addView(TextView(this).apply {
+                    text = line
+                    textSize = 13f
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                    setTextColor(p.text)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                bulletsBox.addView(row)
+            }
+
+            dotsRow.removeAllViews()
+            steps.forEachIndexed { i, _ ->
+                val active = i == stepIdx
+                val pill = View(this).apply {
+                    background = rounded(
+                        if (active) accentCol else p.border,
+                        Color.TRANSPARENT,
+                        99f
+                    )
+                    setOnClickListener {
+                        stepIdx = i
+                        renderStep()
+                    }
+                }
+                dotsRow.addView(pill, LinearLayout.LayoutParams(dp(if (active) 22 else 8), dp(8)).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(4)
+                })
+            }
+
+            backBtn.visibility = if (stepIdx == 0) View.GONE else View.VISIBLE
+            skipBtn.visibility = if (stepIdx == steps.lastIndex) View.GONE else View.VISIBLE
+            nextBtn.text = if (stepIdx == steps.lastIndex) "Get Started" else "Next"
+            nextBtn.background = rounded(accentCol, Color.TRANSPARENT, 16f)
+        }
+
+        renderStep()
+        dialog.setView(wrapper)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setOnCancelListener { markDone() }
+        dialog.show()
     }
 
     private fun showWorkflowEditorDialog(existing: WorkflowStore.PreferredWorkflow?) {
@@ -2745,12 +3632,10 @@ class MainActivity : AppCompatActivity() {
         }
         form.addView(durSpinner)
 
-        val cbTypos = CheckBox(this).apply { text = "QWERTY typos + Backspace"; isChecked = existing?.simulateTypos ?: true }
         val cbScroll = CheckBox(this).apply { text = "Variable scroll bursts"; isChecked = existing?.scrollBack ?: true }
         val cbRest = CheckBox(this).apply { text = "Dead-zone reading rests (15-90s)"; isChecked = existing?.deadZoneResting ?: true }
         val cbShort = CheckBox(this).apply { text = "Safe shortcuts (Ctrl+Tab, Alt+Tab, Ctrl+F)"; isChecked = existing?.safeShortcuts ?: true }
         val cbWork = CheckBox(this).apply { text = "Work-hours schedule (9:00-17:00)"; isChecked = existing?.workHoursEnabled ?: false }
-        form.addView(cbTypos)
         form.addView(cbScroll)
         form.addView(cbRest)
         form.addView(cbShort)
@@ -2773,7 +3658,7 @@ class MainActivity : AppCompatActivity() {
                     intervalMaxSec = maxS,
                     durationMinutes = chosenDur,
                     typingWpm = wpm,
-                    simulateTypos = cbTypos.isChecked,
+                    simulateTypos = false,
                     scrollBack = cbScroll.isChecked,
                     deadZoneResting = cbRest.isChecked,
                     safeShortcuts = cbShort.isChecked,
@@ -2816,7 +3701,17 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(4), dp(8), dp(4), dp(8))
             })
             listBox.addView(makeBtn("Turn On Bluetooth", p.accent, Color.WHITE, Color.TRANSPARENT, 18f) {
-                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                try {
+                    startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                } catch (e: SecurityException) {
+                    ErrorLogger.report(
+                        this,
+                        "PERMISSION",
+                        "Bluetooth enable blocked",
+                        e.message ?: "Missing Bluetooth permission to enable Bluetooth.",
+                        "Grant Nearby devices / Bluetooth permission in Android Settings."
+                    )
+                }
             })
             targetTv.text = "Selected: none (Bluetooth off)"
             return

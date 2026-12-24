@@ -37,6 +37,8 @@ export interface PlaylistStep {
   id: string;
   mode: PlaylistStepMode;
   minutes: number;
+  name?: string;
+  colorHex?: string;
 }
 
 export interface SimulatorConfig {

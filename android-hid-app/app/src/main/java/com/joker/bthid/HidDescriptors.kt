@@ -153,15 +153,4 @@ object HidDescriptors {
             else -> null
         }
     }
-
-    val NEIGHBOR_KEYS: Map<Char, Char> = mapOf(
-        'q' to 'w', 'w' to 'e', 'e' to 'r', 'r' to 't', 't' to 'y',
-        'y' to 'u', 'u' to 'i', 'i' to 'o', 'o' to 'p',
-        'a' to 's', 's' to 'd', 'd' to 'f', 'f' to 'g', 'g' to 'h',
-        'h' to 'j', 'j' to 'k', 'k' to 'l', 'l' to 'k',
-        'z' to 'x', 'x' to 'c', 'c' to 'v', 'v' to 'b', 'b' to 'n',
-        'n' to 'm', 'm' to 'n',
-        '0' to '9', '1' to '2', '2' to '3', '3' to '4', '4' to '5',
-        '5' to '6', '6' to '7', '7' to '8', '8' to '9', '9' to '8'
-    )
 }

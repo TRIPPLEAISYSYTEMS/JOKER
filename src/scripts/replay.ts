@@ -24,12 +24,16 @@ export interface ReplayScriptOptions {
 
 export const MAX_REPLAY_ROWS = 250;
 export const MAX_REPLAY_COLS = 26;
+export const MAX_REPLAY_FILE_BYTES = 15 * 1024 * 1024;
 
 export function parseWorkbookBuffer(
   buffer: ArrayBuffer,
   fileName: string,
   requestedSheet?: string
 ): ParsedReplayData {
+  if (buffer.byteLength > MAX_REPLAY_FILE_BYTES) {
+    throw new Error('File exceeds the 15 MB replay safety limit.');
+  }
   const wb = XLSX.read(buffer, { type: 'array' });
   const sheetNames = wb.SheetNames.length > 0 ? wb.SheetNames : ['Sheet1'];
   const activeSheet =
@@ -103,13 +107,12 @@ export function countReplayChars(rows: string[][]): number {
   return total;
 }
 
-export function estimateReplaySeconds(rows: string[][], wpm: number, simulateTypos: boolean): number {
+export function estimateReplaySeconds(rows: string[][], wpm: number, _simulateTypos = false): number {
   const safeWpm = Math.max(18, Math.min(120, wpm));
   const msPerChar = 60000 / (safeWpm * 5);
   const chars = countReplayChars(rows);
   const cells = rows.reduce((acc, r) => acc + r.length, 0);
-  const typoPenalty = simulateTypos ? chars * 0.07 * 480 : 0;
-  const totalMs = chars * msPerChar + cells * 260 + typoPenalty;
+  const totalMs = chars * msPerChar + cells * 260;
   return Math.max(1, Math.round(totalMs / 1000));
 }
 
@@ -125,14 +128,21 @@ function encodeUtf8ToBase64(input: string): string {
 /**
  * Generates a standalone Windows PowerShell script that decodes the uploaded rows/lines
  * safely from Base64 UTF-8 JSON, waits for the user to place their cursor in the first cell,
- * and types every cell strictly one character at a time with human WPM & optional typo fixes.
+ * and types every cell strictly one character at a time with smooth WPM pacing and zero typos.
  */
 export function buildReplayPowerShellScript(opts: ReplayScriptOptions): string {
   const safeWpm = Math.max(18, Math.min(120, Math.round(opts.wpm)));
   const safeCountdown = Math.max(1, Math.min(30, Math.round(opts.countdownSec)));
   const jsonPayload = JSON.stringify(opts.rows);
   const b64Payload = encodeUtf8ToBase64(jsonPayload);
-  const safeTitle = opts.fileName.replace(/["`]/g, '');
+  const safeTitle = opts.fileName
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/#>/g, '')
+    .replace(/<#/g, '')
+    .replace(/["'`$]/g, '')
+    .trim()
+    .slice(0, 100) || 'replay';
+  const psTitle = safeTitle.replace(/'/g, "''");
 
   return `<#
   Joker File Replay — Character-by-Character Excel Typer
@@ -140,7 +150,7 @@ export function buildReplayPowerShellScript(opts: ReplayScriptOptions): string {
   Rows        : ${opts.rows.length}
   Layout      : ${opts.layout === 'grid' ? 'Tab across columns, Enter next row' : 'Down single column (Enter per row)'}
   Speed       : ${safeWpm} WPM
-  Typos       : ${opts.simulateTypos ? 'Enabled (realistic Backspace fixes)' : 'Disabled'}
+  Typing      : Clean exact (zero typos)
 
   HOW TO USE:
     1. Open a blank Excel workbook (or the sheet you want to fill).
@@ -165,14 +175,8 @@ public class ReplayAwake {
 
 $wpm = ${safeWpm}
 $baseMs = [int](60000 / ($wpm * 5))
-$simulateTypos = $${opts.simulateTypos ? 'true' : 'false'}
 $layout = "${opts.layout}"
 $countdown = ${safeCountdown}
-
-$neighbor = @{
-  'a'='s';'s'='d';'d'='f';'e'='r';'r'='t';'i'='o';'o'='p';'n'='m';'l'='k';
-  '0'='9';'1'='2';'2'='3';'3'='4';'4'='5';'5'='6';'6'='7';'7'='8';'8'='9';'9'='8'
-}
 
 function Escape-SendKeyChar {
   param([char]$Ch)
@@ -205,13 +209,6 @@ function Send-CharHuman {
   param([string]$Text)
   foreach ($ch in $Text.ToCharArray()) {
     if (Test-EmergencyStop) { throw "STOP" }
-    $k = ([string]$ch).ToLower()
-    if ($simulateTypos -and $neighbor.ContainsKey($k) -and (Get-Random -Minimum 1 -Maximum 101) -le 6) {
-      [System.Windows.Forms.SendKeys]::SendWait($neighbor[$k])
-      Start-Sleep -Milliseconds (Get-Random -Minimum 150 -Maximum 320)
-      [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
-      Start-Sleep -Milliseconds (Get-Random -Minimum 95 -Maximum 200)
-    }
     $esc = Escape-SendKeyChar -Ch $ch
     [System.Windows.Forms.SendKeys]::SendWait($esc)
     $minD = [Math]::Max(28, [int]($baseMs * 0.56))
@@ -226,10 +223,17 @@ function Send-CharHuman {
 
 $b64 = "${b64Payload}"
 $json = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
-$rows = @($json | ConvertFrom-Json)
+$parsed = ConvertFrom-Json -InputObject $json
+if ($null -eq $parsed) {
+  $rows = @()
+} elseif ($parsed -is [System.Array] -and $parsed.Count -gt 0 -and -not ($parsed[0] -is [System.Array])) {
+  $rows = @(,$parsed)
+} else {
+  $rows = @($parsed)
+}
 
 Write-Host ""
-Write-Host "Joker File Replay — ${safeTitle}" -ForegroundColor Cyan
+Write-Host 'Joker File Replay — ${psTitle}' -ForegroundColor Cyan
 Write-Host "  Total rows : $($rows.Count)"
 Write-Host "  Speed      : $wpm WPM"
 Write-Host "  Action     : CLICK YOUR FIRST CELL IN EXCEL NOW!" -ForegroundColor Yellow

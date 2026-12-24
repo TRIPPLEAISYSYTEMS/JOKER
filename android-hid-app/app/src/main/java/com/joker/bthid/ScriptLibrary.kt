@@ -38,7 +38,7 @@ object ScriptLibrary {
             title = "Excel Live Edit & Random Rows",
             category = "excel",
             language = "powershell",
-            summary = "Types real edits, new rows, and SUM formulas char-by-char into the focused Excel sheet with optional typo fixes.",
+            summary = "Types real edits, new rows, and SUM formulas cleanly char-by-char into the focused Excel sheet with zero typos.",
             variables = listOf(
                 ScriptVar("WPM", "Typing speed (WPM)", "48"),
                 ScriptVar("DURATION_MIN", "Loop duration (min)", "30")
@@ -47,7 +47,7 @@ object ScriptLibrary {
                 "# Joker Excel Live Edit (Char-by-Char)",
                 "Add-Type -AssemblyName System.Windows.Forms",
                 "${PS_VAR}end = (Get-Date).AddMinutes({{DURATION_MIN}})",
-                "${PS_VAR}baseMs = [int](60000 / ({{WPM}} * 5))",
+                "${PS_VAR}baseMs = [int](60000 / ([Math]::Max(18, [Math]::Min(120, {{WPM}})) * 5))",
                 "${PS_VAR}regions = @('Midwest','Coastal','Central','Highland','Metro','Harbor')",
                 "while ((Get-Date) -lt ${PS_VAR}end) {",
                 "  [System.Windows.Forms.SendKeys]::SendWait('{F2}')",
@@ -56,7 +56,7 @@ object ScriptLibrary {
                 "  ${PS_VAR}val = (Get-Random -Min 28000 -Max 74000).ToString()",
                 "  foreach (${PS_VAR}ch in ${PS_VAR}val.ToCharArray()) {",
                 "    [System.Windows.Forms.SendKeys]::SendWait([string]${PS_VAR}ch)",
-                "    Start-Sleep -Milliseconds (Get-Random -Min 55 -Max (${PS_VAR}baseMs + 90))",
+                "    Start-Sleep -Milliseconds (Get-Random -Min 55 -Max ([Math]::Max(56, ${PS_VAR}baseMs + 90)))",
                 "  }",
                 "  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')",
                 "  Start-Sleep -Seconds (Get-Random -Min 4 -Max 9)",
@@ -197,20 +197,23 @@ object ScriptLibrary {
             val arr = JSONArray(raw)
             val list = mutableListOf<ScriptItem>()
             for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                list.add(
-                    ScriptItem(
-                        id = obj.getString("id"),
-                        title = obj.getString("title"),
-                        category = "custom",
-                        language = obj.optString("language", "powershell"),
-                        summary = obj.optString("summary", "Custom script saved on phone"),
-                        variables = emptyList(),
-                        template = obj.getString("template"),
-                        quickCommand = obj.optString("quickCommand", ""),
-                        isCustom = true
+                try {
+                    val obj = arr.getJSONObject(i)
+                    list.add(
+                        ScriptItem(
+                            id = obj.getString("id"),
+                            title = obj.getString("title"),
+                            category = "custom",
+                            language = obj.optString("language", "powershell"),
+                            summary = obj.optString("summary", "Custom script saved on phone"),
+                            variables = emptyList(),
+                            template = obj.getString("template"),
+                            quickCommand = obj.optString("quickCommand", ""),
+                            isCustom = true
+                        )
                     )
-                )
+                } catch (_: Throwable) {
+                }
             }
             list
         } catch (_: Throwable) {

@@ -10,13 +10,13 @@ object WorkflowStore {
     data class PreferredWorkflow(
         val id: String,
         val name: String,
-        val mode: String, // excel, research, review, powershell, keepawake, playlist
+        val mode: String, // excel, research, review, powershell, keepawake, playlist, idle
         val colorHex: String,
         val intervalMinSec: Int = 6,
         val intervalMaxSec: Int = 18,
         val durationMinutes: Int = 0, // 0 = forever, -1 = random 25-45m
         val typingWpm: Int = 48,
-        val simulateTypos: Boolean = true,
+        val simulateTypos: Boolean = false,
         val scrollBack: Boolean = true,
         val deadZoneResting: Boolean = true,
         val safeShortcuts: Boolean = true,
@@ -29,6 +29,7 @@ object WorkflowStore {
             "powershell" -> "PowerShell"
             "keepawake" -> "Keep-Awake"
             "playlist" -> "Playlist Mix"
+            "idle" -> "Quiet Break"
             else -> mode
         }
 
@@ -48,7 +49,7 @@ object WorkflowStore {
                 intervalMaxSec = intervalMaxSec,
                 durationMinutes = durationMinutes,
                 typingWpm = typingWpm,
-                simulateTypos = simulateTypos,
+                simulateTypos = false,
                 scrollBack = scrollBack,
                 allowDeadZoneResting = deadZoneResting,
                 allowSafeShortcuts = safeShortcuts,
@@ -56,13 +57,61 @@ object WorkflowStore {
             )
     }
 
+    data class QueueItem(
+        val queueId: String,
+        val workflowId: String,
+        val name: String,
+        val mode: String,
+        val colorHex: String,
+        val durationMinutes: Int = 20,
+        val typingWpm: Int = 48,
+        val intervalMinSec: Int = 6,
+        val intervalMaxSec: Int = 18,
+        val simulateTypos: Boolean = false,
+        val scrollBack: Boolean = true,
+        val deadZoneResting: Boolean = true,
+        val safeShortcuts: Boolean = true
+    ) {
+        fun modeLabel(): String = when (mode) {
+            "excel" -> "Excel"
+            "research" -> "Research"
+            "review" -> "Doc Review"
+            "powershell" -> "PowerShell"
+            "keepawake" -> "Keep-Awake"
+            "playlist" -> "Mix"
+            "idle" -> "Break"
+            else -> mode
+        }
+
+        fun toSimulatorConfig(): HumanWorkflows.SimulatorConfig =
+            HumanWorkflows.SimulatorConfig(
+                mode = mode,
+                intervalMinSec = intervalMinSec,
+                intervalMaxSec = intervalMaxSec,
+                durationMinutes = durationMinutes.coerceAtLeast(1),
+                typingWpm = typingWpm,
+                simulateTypos = false,
+                scrollBack = scrollBack,
+                allowDeadZoneResting = deadZoneResting,
+                allowSafeShortcuts = safeShortcuts,
+                workHoursEnabled = false
+            )
+    }
+
+    data class QueueSettings(
+        val targetTotalHours: Int = 0, // 0 = run queue once end-to-end, 2..12 = loop up to N hours
+        val gapMinSec: Int = 15,
+        val gapMaxSec: Int = 45
+    )
+
     val AVAILABLE_MODES: List<Pair<String, String>> = listOf(
         "excel" to "Excel Live",
         "research" to "Research",
         "review" to "Doc Review",
         "powershell" to "PowerShell",
         "keepawake" to "Keep-Awake",
-        "playlist" to "Playlist Mix"
+        "playlist" to "Playlist Mix",
+        "idle" to "Quiet Break"
     )
 
     val COLOR_OPTIONS: List<Pair<String, String>> = listOf(
@@ -128,27 +177,83 @@ object WorkflowStore {
         )
     )
 
+    /** 24 diverse, realistic, ready-to-queue workflow presets for multi-hour end-to-end marathons. */
+    val QUEUE_PRESETS: List<PreferredWorkflow> = listOf(
+        PreferredWorkflow("qp-01", "Morning Excel Check-In", "excel", "#10B981", 6, 16, 15, 48),
+        PreferredWorkflow("qp-02", "Email & Tab Research", "research", "#06B6D4", 8, 22, 20, 52),
+        PreferredWorkflow("qp-03", "Doc Proofread & Scroll", "review", "#8B5CF6", 9, 24, 20, 44),
+        PreferredWorkflow("qp-04", "PowerShell System Audit", "powershell", "#F59E0B", 8, 18, 15, 50, simulateTypos = false),
+        PreferredWorkflow("qp-05", "Excel Budget Variance", "excel", "#10B981", 7, 19, 25, 46),
+        PreferredWorkflow("qp-06", "Deep Web Research", "research", "#06B6D4", 10, 26, 30, 50),
+        PreferredWorkflow("qp-07", "Quiet Coffee Break", "idle", "#64748B", 15, 30, 10, 40, simulateTypos = false),
+        PreferredWorkflow("qp-08", "Spreadsheet Formula Review", "review", "#8B5CF6", 8, 20, 20, 45),
+        PreferredWorkflow("qp-09", "Keep-Awake Reading Drift", "keepawake", "#3B82F6", 12, 28, 15, 42, simulateTypos = false),
+        PreferredWorkflow("qp-10", "Excel Sales Forecast", "excel", "#10B981", 6, 17, 25, 49),
+        PreferredWorkflow("qp-11", "Console Health Monitor", "powershell", "#F59E0B", 9, 21, 15, 48, simulateTypos = false),
+        PreferredWorkflow("qp-12", "Mixed Office Flow", "playlist", "#E11D48", 6, 18, 30, 48),
+        PreferredWorkflow("qp-13", "Quarterly Report Scroll", "review", "#8B5CF6", 10, 25, 25, 44),
+        PreferredWorkflow("qp-14", "Tab Comparison Sprint", "research", "#06B6D4", 7, 18, 20, 54),
+        PreferredWorkflow("qp-15", "Lunch / Reading Rest", "idle", "#64748B", 15, 30, 25, 40, simulateTypos = false),
+        PreferredWorkflow("qp-16", "Excel Pivot Entry", "excel", "#10B981", 6, 15, 20, 50),
+        PreferredWorkflow("qp-17", "Network & Disk Check", "powershell", "#F59E0B", 10, 22, 15, 48, simulateTypos = false),
+        PreferredWorkflow("qp-18", "Executive Deck Review", "review", "#8B5CF6", 9, 23, 20, 43),
+        PreferredWorkflow("qp-19", "Afternoon Keep-Awake", "keepawake", "#3B82F6", 14, 30, 20, 42, simulateTypos = false),
+        PreferredWorkflow("qp-20", "Market Research Sweep", "research", "#06B6D4", 8, 21, 25, 51),
+        PreferredWorkflow("qp-21", "EOD Excel Cleanup", "excel", "#10B981", 7, 18, 20, 47),
+        PreferredWorkflow("qp-22", "Late Afternoon Doc Edit", "review", "#8B5CF6", 8, 22, 20, 46),
+        PreferredWorkflow("qp-23", "Final Log & Drive Check", "powershell", "#F59E0B", 10, 20, 10, 49, simulateTypos = false),
+        PreferredWorkflow("qp-24", "Evening Mixed Wrap-Up", "playlist", "#E11D48", 8, 20, 25, 46)
+    )
+
+    private const val PREFS_NAME = "joker_bt_prefs"
     private const val PREF_KEY = "preferred_workflows_json_v1"
+    private const val QUEUE_KEY = "workflow_queue_json_v1"
+    private const val QUEUE_SETTINGS_KEY = "workflow_queue_settings_v1"
+
+    fun queueItemFromWorkflow(wf: PreferredWorkflow, overrideMinutes: Int? = null): QueueItem {
+        val mins = overrideMinutes ?: when {
+            wf.durationMinutes > 0 -> wf.durationMinutes
+            wf.durationMinutes < 0 -> 25
+            else -> 20
+        }
+        return QueueItem(
+            queueId = "q-" + UUID.randomUUID().toString().take(8),
+            workflowId = wf.id,
+            name = wf.name,
+            mode = wf.mode,
+            colorHex = wf.colorHex,
+            durationMinutes = mins.coerceIn(1, 240),
+            typingWpm = wf.typingWpm,
+            intervalMinSec = wf.intervalMinSec,
+            intervalMaxSec = wf.intervalMaxSec,
+            simulateTypos = false,
+            scrollBack = wf.scrollBack,
+            deadZoneResting = wf.deadZoneResting,
+            safeShortcuts = wf.safeShortcuts
+        )
+    }
 
     fun loadAll(context: Context): List<PreferredWorkflow> {
-        val prefs = context.getSharedPreferences("joker_bt_prefs", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(PREF_KEY, null) ?: return DEFAULTS
         return try {
             val arr = JSONArray(raw)
             val list = ArrayList<PreferredWorkflow>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val minInterval = o.optInt("intervalMinSec", 6).coerceIn(2, 120)
+                val maxInterval = maxOf(minInterval, o.optInt("intervalMaxSec", 18).coerceIn(4, 180))
                 list.add(
                     PreferredWorkflow(
                         id = o.optString("id", UUID.randomUUID().toString()),
                         name = o.optString("name", "Workflow").ifBlank { "Workflow" },
                         mode = o.optString("mode", "excel"),
                         colorHex = o.optString("colorHex", "#8B5CF6"),
-                        intervalMinSec = o.optInt("intervalMinSec", 6).coerceIn(2, 120),
-                        intervalMaxSec = o.optInt("intervalMaxSec", 18).coerceIn(4, 180),
+                        intervalMinSec = minInterval,
+                        intervalMaxSec = maxInterval,
                         durationMinutes = o.optInt("durationMinutes", 0),
                         typingWpm = o.optInt("typingWpm", 48).coerceIn(22, 110),
-                        simulateTypos = o.optBoolean("simulateTypos", true),
+                        simulateTypos = false,
                         scrollBack = o.optBoolean("scrollBack", true),
                         deadZoneResting = o.optBoolean("deadZoneResting", true),
                         safeShortcuts = o.optBoolean("safeShortcuts", true),
@@ -181,7 +286,7 @@ object WorkflowStore {
             o.put("workHoursEnabled", wf.workHoursEnabled)
             arr.put(o)
         }
-        context.getSharedPreferences("joker_bt_prefs", Context.MODE_PRIVATE)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(PREF_KEY, arr.toString())
             .apply()
@@ -209,6 +314,104 @@ object WorkflowStore {
     fun resetDefaults(context: Context): List<PreferredWorkflow> {
         saveAll(context, DEFAULTS)
         return DEFAULTS
+    }
+
+    fun loadQueue(context: Context): List<QueueItem> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(QUEUE_KEY, null)
+            ?: return QUEUE_PRESETS.take(4).map { queueItemFromWorkflow(it) }
+        return try {
+            val arr = JSONArray(raw)
+            val list = ArrayList<QueueItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val minInterval = o.optInt("intervalMinSec", 6).coerceIn(2, 120)
+                val maxInterval = maxOf(minInterval, o.optInt("intervalMaxSec", 18).coerceIn(4, 180))
+                list.add(
+                    QueueItem(
+                        queueId = o.optString("queueId", "q-" + UUID.randomUUID().toString().take(8)),
+                        workflowId = o.optString("workflowId", "qp-01"),
+                        name = o.optString("name", "Workflow"),
+                        mode = o.optString("mode", "excel"),
+                        colorHex = o.optString("colorHex", "#8B5CF6"),
+                        durationMinutes = o.optInt("durationMinutes", 20).coerceIn(1, 240),
+                        typingWpm = o.optInt("typingWpm", 48).coerceIn(22, 110),
+                        intervalMinSec = minInterval,
+                        intervalMaxSec = maxInterval,
+                        simulateTypos = false,
+                        scrollBack = o.optBoolean("scrollBack", true),
+                        deadZoneResting = o.optBoolean("deadZoneResting", true),
+                        safeShortcuts = o.optBoolean("safeShortcuts", true)
+                    )
+                )
+            }
+            list
+        } catch (_: Throwable) {
+            QUEUE_PRESETS.take(4).map { queueItemFromWorkflow(it) }
+        }
+    }
+
+    fun saveQueue(context: Context, list: List<QueueItem>) {
+        val arr = JSONArray()
+        for (q in list) {
+            val o = JSONObject()
+            o.put("queueId", q.queueId)
+            o.put("workflowId", q.workflowId)
+            o.put("name", q.name)
+            o.put("mode", q.mode)
+            o.put("colorHex", q.colorHex)
+            o.put("durationMinutes", q.durationMinutes)
+            o.put("typingWpm", q.typingWpm)
+            o.put("intervalMinSec", q.intervalMinSec)
+            o.put("intervalMaxSec", q.intervalMaxSec)
+            o.put("simulateTypos", q.simulateTypos)
+            o.put("scrollBack", q.scrollBack)
+            o.put("deadZoneResting", q.deadZoneResting)
+            o.put("safeShortcuts", q.safeShortcuts)
+            arr.put(o)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(QUEUE_KEY, arr.toString())
+            .apply()
+    }
+
+    fun loadQueueSettings(context: Context): QueueSettings {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(QUEUE_SETTINGS_KEY, null) ?: return QueueSettings()
+        return try {
+            val o = JSONObject(raw)
+            val gapMin = o.optInt("gapMinSec", 15).coerceIn(5, 300)
+            val gapMax = maxOf(gapMin, o.optInt("gapMaxSec", 45).coerceIn(5, 600))
+            QueueSettings(
+                targetTotalHours = o.optInt("targetTotalHours", 0).coerceIn(0, 24),
+                gapMinSec = gapMin,
+                gapMaxSec = gapMax
+            )
+        } catch (_: Throwable) {
+            QueueSettings()
+        }
+    }
+
+    fun saveQueueSettings(context: Context, settings: QueueSettings) {
+        val o = JSONObject()
+        o.put("targetTotalHours", settings.targetTotalHours)
+        o.put("gapMinSec", settings.gapMinSec)
+        o.put("gapMaxSec", settings.gapMaxSec)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(QUEUE_SETTINGS_KEY, o.toString())
+            .apply()
+    }
+
+    fun formatTotalMinutes(totalMin: Int): String {
+        val h = totalMin / 60
+        val m = totalMin % 60
+        return when {
+            h == 0 -> "${m}m"
+            m == 0 -> "${h}h"
+            else -> "${h}h ${m}m"
+        }
     }
 
     fun newId(): String = "wf-" + UUID.randomUUID().toString().take(8)

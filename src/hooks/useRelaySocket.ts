@@ -52,16 +52,27 @@ export function useRelaySocket({ code, role, relayUrl = '', onEvent }: UseRelayS
   }, [onEvent]);
 
   useEffect(() => {
-    if (!code || !/^[A-Z0-9]{4,10}$/.test(code)) return;
+    const resetRoomState = () => {
+      setPresence({ laptops: 0, phones: 0, bridges: 0, total: 0 });
+      setSimRunning(false);
+    };
+
+    if (!code || !/^[A-Z0-9]{4,10}$/.test(code)) {
+      setConnected(false);
+      resetRoomState();
+      return;
+    }
 
     const trimmedRelay = relayUrl.trim();
     if (!trimmedRelay && isLikelyStaticHost()) {
       setConnected(false);
       setStaticOffline(true);
+      resetRoomState();
       return;
     }
 
     setStaticOffline(false);
+    resetRoomState();
     let unmounted = false;
     let attempt = 0;
 
@@ -113,6 +124,7 @@ export function useRelaySocket({ code, role, relayUrl = '', onEvent }: UseRelayS
       ws.onclose = () => {
         if (!unmounted) {
           setConnected(false);
+          resetRoomState();
           wsRef.current = null;
           attempt += 1;
           const delay = Math.min(30000, 1800 * Math.pow(1.6, Math.min(attempt - 1, 6)));

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Check,
   Edit3,
+  HelpCircle,
   Moon,
   Play,
   Plus,
@@ -29,7 +30,7 @@ export const DEFAULT_WORKFLOWS: PreferredWorkflow[] = [
     intervalMaxSec: 6,
     durationMinutes: 0,
     typingWpm: 50,
-    simulateTypos: true,
+    simulateTypos: false,
     readingPauses: true,
     scheduleEnabled: false,
   },
@@ -42,7 +43,7 @@ export const DEFAULT_WORKFLOWS: PreferredWorkflow[] = [
     intervalMaxSec: 8,
     durationMinutes: 30,
     typingWpm: 52,
-    simulateTypos: true,
+    simulateTypos: false,
     readingPauses: true,
     scheduleEnabled: false,
   },
@@ -55,7 +56,7 @@ export const DEFAULT_WORKFLOWS: PreferredWorkflow[] = [
     intervalMaxSec: 8,
     durationMinutes: 0,
     typingWpm: 48,
-    simulateTypos: true,
+    simulateTypos: false,
     readingPauses: true,
     scheduleEnabled: false,
   },
@@ -106,6 +107,7 @@ interface SettingsViewProps {
   onUseWorkflow: (wf: PreferredWorkflow, goHome?: boolean) => void;
   onOpenBridge: () => void;
   onOpenPair: () => void;
+  onOpenTutorial?: () => void;
 }
 
 export function SettingsView({
@@ -124,6 +126,7 @@ export function SettingsView({
   onUseWorkflow,
   onOpenBridge,
   onOpenPair,
+  onOpenTutorial,
 }: SettingsViewProps) {
   const [editing, setEditing] = useState<PreferredWorkflow | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -139,7 +142,7 @@ export function SettingsView({
       intervalMaxSec: config.intervalMaxSec,
       durationMinutes: config.durationMinutes,
       typingWpm: config.typingWpm,
-      simulateTypos: config.simulateTypos,
+      simulateTypos: false,
       readingPauses: config.readingPauses,
       scheduleEnabled: config.scheduleEnabled,
     });
@@ -462,7 +465,6 @@ export function SettingsView({
                   ['includeScroll', 'Vertical scroll bursts'],
                   ['readingPauses', 'Reading pauses & dead-zone rests'],
                   ['includeKeystrokes', 'Include paced keystrokes'],
-                  ['simulateTypos', 'QWERTY typos + backspace fixes'],
                   ['consoleColors', 'Cycle CMD / PowerShell colors'],
                   ['runBasicCommands', 'Run basic read-only commands'],
                   ['forwardToBridge', 'Forward moves to Windows bridge'],
@@ -514,6 +516,32 @@ export function SettingsView({
               </button>
             </div>
           </section>
+
+          {onOpenTutorial && (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131A2D]">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Help &amp; feature tutorial
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Replay the 7-step tour covering Bluetooth setup, Queue Marathon, 1,000 scripts, Replay, Remote, and Safety alerts.
+                  </p>
+                </div>
+                <HelpCircle className="jk-accent-text h-5 w-5 shrink-0" />
+              </div>
+
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={onOpenTutorial}
+                  className="jk-btn-primary inline-flex h-10 items-center gap-2 rounded-xl px-4 text-xs font-semibold transition-colors"
+                >
+                  Start tutorial
+                </button>
+              </div>
+            </section>
+          )}
         </div>
       </div>
 
@@ -636,15 +664,6 @@ export function SettingsView({
               </div>
 
               <div className="flex flex-col gap-2 pt-1 text-slate-700 dark:text-slate-300">
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={editing.simulateTypos}
-                    onChange={(e) => setEditing({ ...editing, simulateTypos: e.target.checked })}
-                    className="h-4 w-4 accent-[var(--jk-primary)]"
-                  />
-                  QWERTY typos + backspace fixes
-                </label>
                 <label className="flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"

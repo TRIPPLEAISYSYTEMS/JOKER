@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Code2, FileSpreadsheet, Home, Moon, Settings, Smartphone, Sun } from 'lucide-react';
+import { Code2, FileSpreadsheet, HelpCircle, Home, Moon, Settings, Smartphone, Sun } from 'lucide-react';
 import { ActivitySimulator } from './components/ActivitySimulator';
 import { BridgeSetup } from './components/BridgeSetup';
 import { FileReplay } from './components/FileReplay';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { OnboardingModal } from './components/OnboardingModal';
 import { PairingModal } from './components/PairingModal';
 import { PhoneRemote } from './components/PhoneRemote';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -14,17 +15,49 @@ import { generateClientRoomCode, isLikelyStaticHost } from './scripts/bridge';
 import { DEFAULT_SIM_CONFIG } from './scripts/library';
 import { AccentTheme, ActivityEvent, AppTab, PreferredWorkflow, SimulatorConfig, ThemeMode } from './types';
 
+function safeGetStorage(key: string): string {
+  try {
+    return localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors in restricted iframes / private mode
+  }
+}
+
+function isValidRelayParam(raw: string): boolean {
+  if (!raw || raw.length > 300) return false;
+  if (/[\s"'`$;<>\\]/.test(raw)) return false;
+  if (/^(https?|wss?):\/\//i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'ws:' || u.protocol === 'wss:';
+    } catch {
+      return false;
+    }
+  }
+  return /^[a-zA-Z0-9.-]+(:\d{1,5})?(\/[a-zA-Z0-9/_-]*)?$/.test(raw);
+}
+
 function readInitialParams(): { mode: 'desktop' | 'remote'; code: string; relay: string } {
   const params = new URLSearchParams(window.location.search);
   const rawMode = params.get('mode');
   const rawCode = (params.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const savedCode = (localStorage.getItem('keyglide_room_code') || '').toUpperCase();
+  const savedCode = safeGetStorage('keyglide_room_code').toUpperCase();
   const rawRelay = (params.get('relay') || '').trim();
-  const savedRelay = (localStorage.getItem('keyglide_relay_url') || '').trim();
+  const validRawRelay = isValidRelayParam(rawRelay) ? rawRelay : '';
+  const savedRelay = safeGetStorage('keyglide_relay_url').trim();
+  const validSavedRelay = isValidRelayParam(savedRelay) ? savedRelay : '';
   return {
     mode: rawMode === 'remote' ? 'remote' : 'desktop',
     code: rawCode.length >= 4 ? rawCode : savedCode.length >= 4 ? savedCode : '',
-    relay: rawRelay || savedRelay,
+    relay: validRawRelay || validSavedRelay,
   };
 }
 
@@ -71,6 +104,7 @@ function readInitialSimConfig(): SimulatorConfig {
       return {
         ...DEFAULT_SIM_CONFIG,
         ...parsed,
+        simulateTypos: false,
         playlist:
           Array.isArray(parsed.playlist) && parsed.playlist.length > 0
             ? parsed.playlist
@@ -89,7 +123,7 @@ export default function App() {
   const [accent, setAccent] = useState<AccentTheme>(readInitialAccent);
   const [workflows, setWorkflows] = useState<PreferredWorkflow[]>(readInitialWorkflows);
   const [activeWorkflowId, setActiveWorkflowId] = useState<string>(
-    () => localStorage.getItem('keyglide_active_workflow_id') || readInitialWorkflows()[0].id
+    () => safeGetStorage('keyglide_active_workflow_id') || readInitialWorkflows()[0].id
   );
   const [standaloneRemote, setStandaloneRemote] = useState(initial.mode === 'remote');
   const [activeTab, setActiveTab] = useState<AppTab>(
@@ -98,6 +132,22 @@ export default function App() {
   const [roomCode, setRoomCode] = useState<string>(initial.code);
   const [relayUrl, setRelayUrl] = useState<string>(initial.relay);
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem('joker_onboarding_done_v1');
+    } catch {
+      return false;
+    }
+  });
+
+  const handleCloseOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+    try {
+      localStorage.setItem('joker_onboarding_done_v1', '1');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -137,6 +187,15 @@ export default function App() {
   const keyClearTimerRef = useRef<number | null>(null);
   const rippleIdRef = useRef(1);
   const eventIdRef = useRef(1);
+
+  useEffect(() => {
+    return () => {
+      if (keyClearTimerRef.current !== null) {
+        window.clearTimeout(keyClearTimerRef.current);
+        keyClearTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -187,7 +246,7 @@ export default function App() {
       intervalMaxSec: wf.intervalMaxSec,
       durationMinutes: wf.durationMinutes,
       typingWpm: wf.typingWpm,
-      simulateTypos: wf.simulateTypos,
+      simulateTypos: false,
       readingPauses: wf.readingPauses,
       scheduleEnabled: wf.scheduleEnabled,
     }));
@@ -195,28 +254,28 @@ export default function App() {
   }, []);
 
   const handleUpsertWorkflow = useCallback((wf: PreferredWorkflow) => {
+    const cleanWf: PreferredWorkflow = { ...wf, simulateTypos: false };
     setWorkflows((prev) => {
-      const idx = prev.findIndex((item) => item.id === wf.id);
+      const idx = prev.findIndex((item) => item.id === cleanWf.id);
       if (idx >= 0) {
         const copy = [...prev];
-        copy[idx] = wf;
+        copy[idx] = cleanWf;
         return copy;
       }
-      return [...prev, wf];
+      return [...prev, cleanWf];
     });
-    setActiveWorkflowId(wf.id);
+    setActiveWorkflowId(cleanWf.id);
   }, []);
 
   const handleDeleteWorkflow = useCallback((id: string) => {
-    setWorkflows((prev) => {
-      const filtered = prev.filter((item) => item.id !== id);
-      const next = filtered.length > 0 ? filtered : DEFAULT_WORKFLOWS;
-      if (activeWorkflowId === id) {
-        setActiveWorkflowId(next[0].id);
-      }
-      return next;
-    });
-  }, [activeWorkflowId]);
+    const filtered = workflows.filter((item) => item.id !== id);
+    const next = filtered.length > 0 ? filtered : DEFAULT_WORKFLOWS;
+    setWorkflows(next);
+    if (activeWorkflowId === id) {
+      setActiveWorkflowId(next[0].id);
+      safeSetStorage('keyglide_active_workflow_id', next[0].id);
+    }
+  }, [workflows, activeWorkflowId]);
 
   const handleResetWorkflows = useCallback(() => {
     setWorkflows(DEFAULT_WORKFLOWS);
@@ -227,7 +286,7 @@ export default function App() {
     if (isLikelyStaticHost()) {
       const generated = generateClientRoomCode();
       setRoomCode(generated);
-      localStorage.setItem('keyglide_room_code', generated);
+      safeSetStorage('keyglide_room_code', generated);
       return;
     }
     try {
@@ -236,7 +295,7 @@ export default function App() {
       const data = await res.json();
       if (data.code) {
         setRoomCode(data.code);
-        localStorage.setItem('keyglide_room_code', data.code);
+        safeSetStorage('keyglide_room_code', data.code);
         return;
       }
     } catch {
@@ -244,14 +303,14 @@ export default function App() {
     }
     const fallback = generateClientRoomCode();
     setRoomCode(fallback);
-    localStorage.setItem('keyglide_room_code', fallback);
+    safeSetStorage('keyglide_room_code', fallback);
   }, []);
 
   useEffect(() => {
     if (!roomCode) {
       fetchNewCode();
     } else {
-      localStorage.setItem('keyglide_room_code', roomCode);
+      safeSetStorage('keyglide_room_code', roomCode);
     }
   }, [roomCode, fetchNewCode]);
 
@@ -299,6 +358,13 @@ export default function App() {
 
       if (ev.type === 'mouse:move' && typeof ev.cursorX === 'number' && typeof ev.cursorY === 'number') {
         const next = { x: ev.cursorX, y: ev.cursorY };
+        setCursor(next);
+        setTrail((prev) => [...prev.slice(-34), next]);
+        return;
+      }
+
+      if (ev.type === 'mouse:abs' && typeof ev.x === 'number' && typeof ev.y === 'number') {
+        const next = { x: Math.max(0, Math.min(1, ev.x)), y: Math.max(0, Math.min(1, ev.y)) };
         setCursor(next);
         setTrail((prev) => [...prev.slice(-34), next]);
         return;
@@ -426,7 +492,7 @@ export default function App() {
 
   if (standaloneRemote) {
     return (
-      <div className="min-h-dvh bg-[#F8FAFC] text-[#0F172A] dark:bg-[#070D17] dark:text-slate-100">
+      <div className="min-h-dvh bg-[#F8FAFC] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-[#0F172A] dark:bg-[#070D17] dark:text-slate-100">
         <PhoneRemote
           code={roomCode || '------'}
           connected={connected}
@@ -459,7 +525,7 @@ export default function App() {
   return (
     <div className="flex min-h-screen flex-col bg-[#F3F5FB] text-[#0F172A] dark:bg-[#0A0E1A] dark:text-slate-100">
       {/* Strictly 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-[#131A2D]/95">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm dark:border-slate-800 dark:bg-[#131A2D]/95">
         <div className="jk-stripe h-[3px] w-full" aria-hidden="true" />
         <div className="mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-8 px-4 sm:px-6 md:h-16 lg:px-8">
           <button
@@ -506,7 +572,16 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setOnboardingOpen(true)}
+              aria-label="Open feature tutorial"
+              title="Feature tutorial"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1B243B] dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={() => setPairModalOpen(true)}
@@ -591,6 +666,7 @@ export default function App() {
             onUseWorkflow={handleUseWorkflow}
             onOpenBridge={() => setActiveTab('bridge')}
             onOpenPair={() => setPairModalOpen(true)}
+            onOpenTutorial={() => setOnboardingOpen(true)}
           />
         )}
 
@@ -675,6 +751,7 @@ export default function App() {
         onRegenerateCode={fetchNewCode}
         onOpenRemote={() => setActiveTab('remote')}
       />
+      <OnboardingModal open={onboardingOpen && !standaloneRemote} onClose={handleCloseOnboarding} />
       <OfflineIndicator />
     </div>
   );

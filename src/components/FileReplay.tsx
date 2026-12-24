@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  MAX_REPLAY_FILE_BYTES,
   ParsedReplayData,
   ReplayLayoutMode,
   SAMPLE_EXCEL_REPLAY,
@@ -28,11 +29,6 @@ interface FileReplayProps {
   onSend: (payload: Record<string, unknown>) => boolean;
   onGoToBridge: () => void;
 }
-
-const KEY_NEIGHBORS: Record<string, string> = {
-  a: 's', s: 'd', d: 'f', e: 'r', r: 't', i: 'o', o: 'p', n: 'm', l: 'k',
-  '0': '9', '1': '2', '2': '3', '3': '4', '4': '5', '5': '6', '6': '7', '7': '8', '8': '9', '9': '8',
-};
 
 function colLetter(index: number): string {
   let n = index;
@@ -55,7 +51,6 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
   const [data, setData] = useState<ParsedReplayData>(SAMPLE_EXCEL_REPLAY);
   const [layout, setLayout] = useState<ReplayLayoutMode>('grid');
   const [wpm, setWpm] = useState(52);
-  const [simulateTypos, setSimulateTypos] = useState(true);
   const [countdownSec, setCountdownSec] = useState(5);
   const [sendToBridge, setSendToBridge] = useState(true);
   const [dragActive, setDragActive] = useState(false);
@@ -68,11 +63,11 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
   const [typedGrid, setTypedGrid] = useState<string[][]>([]);
   const [activePos, setActivePos] = useState<{ r: number; c: number }>({ r: 0, c: 0 });
   const [typedChars, setTypedChars] = useState(0);
-  const [lastTypoNote, setLastTypoNote] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const rawBufferRef = useRef<ArrayBuffer | null>(null);
-  const cancelRef = useRef(false);
+  const runIdRef = useRef(0);
+  const activeTimerRef = useRef<number | null>(null);
   const sendRef = useRef(onSend);
   const bridgeActiveRef = useRef(false);
 
@@ -86,28 +81,39 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
 
   useEffect(() => {
     return () => {
-      cancelRef.current = true;
+      runIdRef.current += 1;
+      if (activeTimerRef.current !== null) {
+        window.clearTimeout(activeTimerRef.current);
+        activeTimerRef.current = null;
+      }
     };
   }, []);
 
   const totalChars = countReplayChars(data.rows);
   const maxCols = data.rows.reduce((m, r) => Math.max(m, r.length), 1);
-  const estSeconds = estimateReplaySeconds(data.rows, wpm, simulateTypos);
+  const estSeconds = estimateReplaySeconds(data.rows, wpm, false);
   const progressPct = totalChars > 0 ? Math.min(100, Math.round((typedChars / totalChars) * 100)) : 0;
 
   const stopAndReset = useCallback(() => {
-    cancelRef.current = true;
+    runIdRef.current += 1;
+    if (activeTimerRef.current !== null) {
+      window.clearTimeout(activeTimerRef.current);
+      activeTimerRef.current = null;
+    }
     setPhase('idle');
     setCountdownLeft(0);
     setTypedGrid([]);
     setActivePos({ r: 0, c: 0 });
     setTypedChars(0);
-    setLastTypoNote('');
   }, []);
 
   const loadFile = async (file: File) => {
     setErrorMsg('');
     stopAndReset();
+    if (file.size > MAX_REPLAY_FILE_BYTES) {
+      setErrorMsg('File is too large (max 15 MB). Please trim the file and try again.');
+      return;
+    }
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
     try {
@@ -140,7 +146,11 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
 
   const sleep = (ms: number) =>
     new Promise<void>((resolve) => {
-      window.setTimeout(resolve, ms);
+      const id = window.setTimeout(() => {
+        if (activeTimerRef.current === id) activeTimerRef.current = null;
+        resolve();
+      }, ms);
+      activeTimerRef.current = id;
     });
 
   const handleStartReplay = async () => {
@@ -149,10 +159,16 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
       return;
     }
 
-    cancelRef.current = false;
+    const myRunId = runIdRef.current + 1;
+    runIdRef.current = myRunId;
+    if (activeTimerRef.current !== null) {
+      window.clearTimeout(activeTimerRef.current);
+      activeTimerRef.current = null;
+    }
+    const isCancelled = () => runIdRef.current !== myRunId;
+
     setErrorMsg('');
     setTypedChars(0);
-    setLastTypoNote('');
     setActivePos({ r: 0, c: 0 });
 
     const rowsToType: string[][] =
@@ -166,58 +182,29 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
     // Countdown so user can click first cell in Excel
     setPhase('countdown');
     for (let i = countdownSec; i >= 1; i--) {
-      if (cancelRef.current) return;
+      if (isCancelled()) return;
       setCountdownLeft(i);
       await sleep(1000);
     }
-    if (cancelRef.current) return;
+    if (isCancelled()) return;
 
     setPhase('typing');
     const baseMs = 60000 / (Math.max(18, Math.min(120, wpm)) * 5);
     let charsDone = 0;
 
     for (let r = 0; r < rowsToType.length; r++) {
-      if (cancelRef.current) return;
+      if (isCancelled()) return;
       const row = rowsToType[r];
 
       for (let c = 0; c < row.length; c++) {
-        if (cancelRef.current) return;
+        if (isCancelled()) return;
         setActivePos({ r, c });
         const cellText = row[c] || '';
         let buf = '';
 
         for (let i = 0; i < cellText.length; i++) {
-          if (cancelRef.current) return;
+          if (isCancelled()) return;
           const ch = cellText[i];
-          const lower = ch.toLowerCase();
-
-          // Optional realistic typo + Backspace correction
-          if (simulateTypos && lower in KEY_NEIGHBORS && Math.random() < 0.065) {
-            const wrong = KEY_NEIGHBORS[lower];
-            buf += wrong;
-            setTypedGrid((prev) =>
-              prev.map((pr, ri) =>
-                ri === r ? pr.map((pc, ci) => (ci === c ? buf : pc)) : pr
-              )
-            );
-            setLastTypoNote(`Typo '${wrong}' → Backspace → '${ch}'`);
-            if (bridgeActiveRef.current) {
-              sendRef.current({ type: 'key:text', text: wrong });
-            }
-            await sleep(145 + Math.random() * 195);
-            if (cancelRef.current) return;
-            buf = buf.slice(0, -1);
-            setTypedGrid((prev) =>
-              prev.map((pr, ri) =>
-                ri === r ? pr.map((pc, ci) => (ci === c ? buf : pc)) : pr
-              )
-            );
-            if (bridgeActiveRef.current) {
-              sendRef.current({ type: 'key:press', key: 'Backspace' });
-            }
-            await sleep(95 + Math.random() * 115);
-            if (cancelRef.current) return;
-          }
 
           buf += ch;
           charsDone += 1;
@@ -254,9 +241,8 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
       await sleep(150 + Math.random() * 240);
     }
 
-    if (!cancelRef.current) {
+    if (!isCancelled()) {
       setPhase('done');
-      setLastTypoNote('');
     }
   };
 
@@ -266,7 +252,7 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
       rows: data.rows,
       layout,
       wpm,
-      simulateTypos,
+      simulateTypos: false,
       countdownSec,
     });
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -287,7 +273,7 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
       rows: data.rows,
       layout,
       wpm,
-      simulateTypos,
+      simulateTypos: false,
       countdownSec,
     });
     try {
@@ -534,12 +520,11 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                 <span>
-                  {lastTypoNote ||
-                    (phase === 'done'
-                      ? `Finished typing ${typedChars.toLocaleString()} characters across ${data.rows.length} rows.`
-                      : data.rows.length > 14
-                        ? `Previewing first 14 of ${data.rows.length} rows — all ${data.rows.length} rows will be typed.`
-                        : `Ready to type ${totalChars.toLocaleString()} characters one-by-one.`)}
+                  {phase === 'done'
+                    ? `Finished typing ${typedChars.toLocaleString()} characters across ${data.rows.length} rows.`
+                    : data.rows.length > 14
+                      ? `Previewing first 14 of ${data.rows.length} rows — all ${data.rows.length} rows will be typed cleanly.`
+                      : `Ready to type ${totalChars.toLocaleString()} characters cleanly one-by-one.`}
                 </span>
                 <span className="font-mono">{wpm} WPM</span>
               </div>
@@ -662,16 +647,6 @@ export function FileReplay({ presence, onSend, onGoToBridge }: FileReplayProps) 
             </label>
 
             <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-4 text-xs text-slate-700 dark:border-slate-800 dark:text-slate-300">
-              <label className="flex cursor-pointer items-center gap-2.5">
-                <input
-                  type="checkbox"
-                  checked={simulateTypos}
-                  onChange={(e) => setSimulateTypos(e.target.checked)}
-                  className="h-4 w-4 rounded accent-teal-700"
-                />
-                Simulate occasional typos &amp; backspace fixes
-              </label>
-
               <label className="flex cursor-pointer items-center gap-2.5">
                 <input
                   type="checkbox"

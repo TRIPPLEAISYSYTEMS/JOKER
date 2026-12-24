@@ -54,6 +54,7 @@ class JokerHidService : Service() {
     private var lastSendFailLogMs = 0L
     @Volatile private var capsLockOn = false
     @Volatile private var capsLockKnown = false
+    @Volatile private var pendingReregister = false
 
     inner class LocalBinder : Binder() {
         fun getService(): JokerHidService = this@JokerHidService
@@ -154,14 +155,19 @@ class JokerHidService : Service() {
         logEvent("Resetting Bluetooth HID profile...")
         val hid = hidDevice
         if (hid != null) {
-            try {
-                hid.unregisterApp()
-            } catch (_: Throwable) {
-            }
+            pendingReregister = true
             hidRegistered = false
             connectedHost = null
             connectingAddress = null
-            registerHidApp(hid)
+            val unregistered = try {
+                hid.unregisterApp()
+            } catch (_: Throwable) {
+                false
+            }
+            if (!unregistered) {
+                pendingReregister = false
+                registerHidApp(hid)
+            }
         } else {
             initBluetoothHid(forceReregister = true)
         }
@@ -454,6 +460,15 @@ class JokerHidService : Service() {
                 } else {
                     connectedHost = null
                     connectingAddress = null
+                    if (pendingReregister) {
+                        pendingReregister = false
+                        val currentHid = hidDevice
+                        if (currentHid != null) {
+                            logEvent("HID profile unregistered — re-registering...")
+                            registerHidApp(currentHid)
+                            return
+                        }
+                    }
                     logEvent("SDP registration returned FALSE (another HID app may be active)")
                     notifyStatus("HID profile failed to register — tap Reset HID", false)
                     ErrorLogger.report(
@@ -685,8 +700,8 @@ class JokerHidService : Service() {
             val jitterY = if (i in 2 until steps - 1 && Random.nextInt(100) < 35) Random.nextInt(-1, 2) else 0
             val targetX = (bx + jitterX).toInt()
             val targetY = (by + jitterY).toInt()
-            val stepDx = targetX - sentX
-            val stepDy = targetY - sentY
+            val stepDx = (targetX - sentX).coerceIn(-127, 127)
+            val stepDy = (targetY - sentY).coerceIn(-127, 127)
             if (stepDx != 0 || stepDy != 0) {
                 sendMouseReport(0, stepDx, stepDy, 0)
                 sentX += stepDx
@@ -706,8 +721,8 @@ class JokerHidService : Service() {
                 val t = j.toFloat() / corrSteps
                 val tx = (startX + (totalDx - startX) * t).toInt()
                 val ty = (startY + (totalDy - startY) * t).toInt()
-                val dx = tx - sentX
-                val dy = ty - sentY
+                val dx = (tx - sentX).coerceIn(-127, 127)
+                val dy = (ty - sentY).coerceIn(-127, 127)
                 if (dx != 0 || dy != 0) {
                     sendMouseReport(0, dx, dy, 0)
                     sentX += dx
@@ -790,19 +805,39 @@ class JokerHidService : Service() {
         }
     }
 
+    private suspend fun sendReleaseReliableSuspend(host: BluetoothDevice, device: BluetoothHidDevice) {
+        val up = ByteArray(8)
+        var released = try {
+            device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, up)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!released) {
+            delay(14L)
+            released = try {
+                device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, up)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (!released) {
+            reportSendFailure("keyboard", "Key-release report failed — key may briefly repeat")
+        }
+    }
+
     /**
      * Ensures Windows Caps Lock is OFF before typing mixed-case commands or Excel text.
      * Prevents "Get-ComputerInfo" from turning into "gET-cOMPUTERiNFO".
      */
-    suspend fun ensureCapsLockOff(forceCheck: Boolean = false) {
+    suspend fun ensureCapsLockOff(@Suppress("UNUSED_PARAMETER") forceCheck: Boolean = false) {
         val host = connectedHost ?: return
         val device = hidDevice ?: return
-        if (capsLockOn || (forceCheck && !capsLockKnown && capsLockOn)) {
+        if (capsLockOn) {
             logEvent("Turning Windows Caps Lock OFF before typing...")
             sendKeySuspend(HidDescriptors.KEY_CAPS_LOCK, 0)
             capsLockOn = false
             delay(140L)
-            sendReleaseReliable(host, device)
+            sendReleaseReliableSuspend(host, device)
             delay(80L)
         }
     }
@@ -810,14 +845,23 @@ class JokerHidService : Service() {
     fun sendKey(keyCode: Byte, modifiers: Byte = 0) {
         val host = connectedHost ?: return
         val device = hidDevice ?: return
-        val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
         try {
+            if (modifiers != 0.toByte()) {
+                // Press modifier first so Windows registers the chord cleanly
+                device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+                Thread.sleep(16L)
+            }
+            val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
             val ok = device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
             if (!ok) reportSendFailure("keyboard", "PC did not accept HID keystroke")
-            Thread.sleep(Random.nextLong(26, 48))
+            Thread.sleep(Random.nextLong(26, 46))
+            if (modifiers != 0.toByte()) {
+                // Release key before releasing modifier to prevent Shift bleed onto adjacent characters
+                device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+                Thread.sleep(14L)
+            }
             sendReleaseReliable(host, device)
-            // Post-release gap stops Shift bleed & stuck auto-repeat over BT
-            Thread.sleep(if (modifiers != 0.toByte()) 36L else 22L)
+            Thread.sleep(if (modifiers != 0.toByte()) 40L else 22L)
         } catch (t: Throwable) {
             reportSendFailure("keyboard", t.message ?: t.javaClass.simpleName)
         }
@@ -826,68 +870,64 @@ class JokerHidService : Service() {
     suspend fun sendKeySuspend(keyCode: Byte, modifiers: Byte = 0) {
         val host = connectedHost ?: return
         val device = hidDevice ?: return
-        val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
         try {
+            if (modifiers != 0.toByte()) {
+                device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+                delay(18L)
+            }
+            val down = byteArrayOf(modifiers, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00)
             val ok = device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, down)
             if (!ok) reportSendFailure("keyboard", "PC did not accept HID keystroke")
-            delay(Random.nextLong(28, 52))
-            sendReleaseReliable(host, device)
+            delay(Random.nextLong(28, 48))
+            if (modifiers != 0.toByte()) {
+                device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+                delay(14L)
+            }
+            sendReleaseReliableSuspend(host, device)
             // Extra gap after Shift chords prevents Windows from inverting the next character's case
-            delay(if (modifiers != 0.toByte()) 42L else 26L)
+            delay(if (modifiers != 0.toByte()) 44L else 26L)
         } catch (t: Throwable) {
             reportSendFailure("keyboard", t.message ?: t.javaClass.simpleName)
         }
     }
 
     /**
-     * Burst typing directly from the phone over Bluetooth HID:
+     * Clean, exact Bluetooth HID typing with smooth human burst pacing:
      * - Automatically turns Windows Caps Lock OFF when detected via HID LED report.
-     * - Reliably releases every key (no stuck repeating keys like "CCCC").
-     * - When simulateTypos=true (prose mode), corrects every typo cleanly with verified Backspace
-     *   before typing the intended letter. Pass simulateTypos=false for exact commands/formulas.
+     * - Zero simulated typos or swapped/mixed characters.
+     * - Uses clean modifier-first/key-first sequencing so Shift never bleeds into the next key.
+     * - Reliably releases every key (no stuck repeating keys).
      */
     suspend fun typeTextHuman(
         text: String,
         wpm: Int = 48,
-        simulateTypos: Boolean = true,
-        exactMode: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") simulateTypos: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") exactMode: Boolean = true,
         onCharTyped: ((Int) -> Unit)? = null
     ) {
         ensureCapsLockOff()
         val safeWpm = wpm.coerceIn(18, 120)
         val baseMs = 60000L / (safeWpm * 5)
-        val allowTypos = simulateTypos && !exactMode
         var typed = 0
         var burstCount = 0
         var prevCode: Byte = 0
+        var prevShift = false
         for (ch in text) {
             waitIfPaused()
             val map = HidDescriptors.mapChar(ch) ?: continue
-            val lower = ch.lowercaseChar()
-            val neighbor = HidDescriptors.NEIGHBOR_KEYS[lower]
-            // Only inject typos on simple lowercase letters inside prose (never commands/symbols/caps)
-            if (allowTypos && !map.shift && ch in 'a'..'z' && neighbor != null && Random.nextInt(100) < 5) {
-                HidDescriptors.mapChar(neighbor)?.let { bad ->
-                    sendKeySuspend(bad.code, 0)
-                    // Notice the mistake ~280–480ms later, then ALWAYS backspace cleanly first
-                    delay(Random.nextLong(280, 480))
-                    waitIfPaused()
-                    sendKeySuspend(HidDescriptors.KEY_BACKSPACE, 0)
-                    delay(Random.nextLong(140, 240))
-                }
-            }
-            // Extra settle delay before repeating the same key or switching Shift state
-            if (map.code == prevCode) {
-                delay(32L)
+            // Clean settle delay when repeating a key or switching uppercase/lowercase Shift state
+            if (map.code == prevCode || map.shift != prevShift) {
+                delay(38L)
             }
             val mod = if (map.shift) HidDescriptors.MOD_LEFT_SHIFT else 0
             sendKeySuspend(map.code, mod)
             prevCode = map.code
+            prevShift = map.shift
             typed++
             burstCount++
             onCharTyped?.invoke(typed)
 
-            // Tight burst pacing inside words, longer pauses after words/sentences/thoughts
+            // Smooth burst pacing inside words, natural pauses after words/sentences
             var d = Random.nextLong(max(45L, (baseMs * 0.58).toLong()), max(95L, (baseMs * 1.15).toLong()))
             when (ch) {
                 ' ' -> {
@@ -1045,10 +1085,21 @@ class JokerHidService : Service() {
 
     private fun startForegroundWithNotification(text: String) {
         val notification = buildNotification(text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(101, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(101, notification)
+            }
+        } catch (t: Throwable) {
+            ErrorLogger.report(
+                this,
+                "BT_SERVICE",
+                "Foreground service permission missing",
+                t.message ?: "Could not start connected-device foreground service.",
+                "Grant Nearby devices / Bluetooth permission in Android Settings and reopen Joker BT."
+            )
+            stopSelf()
         }
     }
 

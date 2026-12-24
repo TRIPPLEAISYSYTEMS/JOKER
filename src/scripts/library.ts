@@ -186,7 +186,10 @@ function Test-InWorkHours {
   $endParts = $workEnd.Split(":")
   $startDt = $now.Date.AddHours([int]$startParts[0]).AddMinutes([int]$startParts[1])
   $endDt = $now.Date.AddHours([int]$endParts[0]).AddMinutes([int]$endParts[1])
-  return ($now -ge $startDt -and $now -le $endDt)
+  if ($startDt -le $endDt) {
+    return ($now -ge $startDt -and $now -le $endDt)
+  }
+  return ($now -ge $startDt -or $now -le $endDt)
 }
 `
     : '';
@@ -320,25 +323,12 @@ function Move-CursorSmooth {
 }
 
 $typingWpm = ${Math.max(20, Math.min(120, config.typingWpm || 52))}
-$simulateTypos = $${config.simulateTypos ? 'true' : 'false'}
-$neighborKeys = @{
-  'a'='s';'s'='d';'d'='f';'e'='r';'r'='t';'i'='o';'o'='p';'n'='m';
-  '1'='2';'2'='3';'3'='4';'4'='5';'5'='6';'6'='7';'7'='8';'8'='9';'9'='0';'0'='9'
-}
 
 function Type-HumanText {
   param([string]$Text, [switch]$ConsoleOnly)
   $baseMs = [int](60000 / ($typingWpm * 5))
   foreach ($ch in $Text.ToCharArray()) {
-    $lower = ([string]$ch).ToLower()
-    if ($simulateTypos -and $neighborKeys.ContainsKey($lower) -and (Get-Random -Minimum 1 -Maximum 101) -le 6) {
-      $wrong = $neighborKeys[$lower]
-      if ($ConsoleOnly) { Write-Host $wrong -NoNewline } else { [System.Windows.Forms.SendKeys]::SendWait($wrong) }
-      Start-Sleep -Milliseconds (Get-Random -Minimum 140 -Maximum 320)
-      if ($ConsoleOnly) { Write-Host -NoNewline ([char]8 + " " + [char]8) } else { [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}") }
-      Start-Sleep -Milliseconds (Get-Random -Minimum 90 -Maximum 210)
-    }
-    $esc = [regex]::Replace([string]$ch, '([+^%~(){}\\[\\]])', '{$1}')
+    $esc = [regex]::Replace([string]$ch, '([+^%~(){}\[\]])', '{$1}')
     if ($ConsoleOnly) { Write-Host $ch -NoNewline } else { [System.Windows.Forms.SendKeys]::SendWait($esc) }
     $minD = [Math]::Max(28, [int]($baseMs * 0.55))
     $maxD = [Math]::Max($minD + 20, [int]($baseMs * 1.45))
@@ -407,12 +397,12 @@ ${
 export const BUILT_IN_SCRIPTS: ScriptTemplate[] = [
   {
     id: 'excel-human-editor-ps',
-    title: 'Excel Live Edit, Random Rows & Typo-Fix',
+    title: 'Excel Live Edit & Random Rows',
     category: 'excel',
     language: 'powershell',
     fileExt: '.ps1',
     summary:
-      'Opens an Excel workbook visibly, edits existing numbers via F2 + Backspace one digit at a time with realistic typo corrections, appends brand-new randomized rows, types live SUM formulas char-by-char, scrolls to review, and saves.',
+      'Opens an Excel workbook visibly, edits existing numbers cleanly via F2 + Backspace one digit at a time, appends brand-new randomized rows, types live SUM formulas char-by-char, scrolls to review, and saves.',
     durationHint: 'Configurable',
     targetApp: 'Microsoft Excel',
     variables: [
@@ -422,9 +412,9 @@ export const BUILT_IN_SCRIPTS: ScriptTemplate[] = [
       { key: 'DURATION_MIN', label: 'Loop duration (min)', defaultValue: '30' },
     ],
     code: `<#
-  Joker Excel Live Edit, Random Rows & Typo-Fix (Char-by-Char)
-  Types every digit, formula, and note one character at a time using SendKeys
-  with realistic pauses and occasional typo + Backspace corrections.
+  Joker Excel Live Edit & Random Rows (Clean Char-by-Char)
+  Types every digit, formula, and note cleanly one character at a time using SendKeys
+  with natural pacing and zero simulated typos.
   Keep Excel focused while running. Press Ctrl+C in PowerShell to stop.
 #>
 
@@ -441,23 +431,17 @@ public class ExcelAwake {
 }
 "@
 
-$wpm = [Math]::Max(18, {{WPM}})
+$wpm = [Math]::Max(18, [Math]::Min(120, {{WPM}}))
 $baseMs = [int](60000 / ($wpm * 5))
-$neighbor = @{'0'='9';'1'='2';'2'='3';'3'='4';'4'='5';'5'='6';'6'='7';'7'='8';'8'='9';'9'='8';'a'='s';'e'='r';'o'='p';'n'='m';'d'='f';'i'='o'}
 
 function Send-CharHuman {
-  param([string]$Text, [int]$TypoChance = 7)
+  param([string]$Text)
   foreach ($ch in $Text.ToCharArray()) {
-    $k = ([string]$ch).ToLower()
-    if ($neighbor.ContainsKey($k) -and (Get-Random -Minimum 1 -Maximum 101) -le $TypoChance) {
-      [System.Windows.Forms.SendKeys]::SendWait($neighbor[$k])
-      Start-Sleep -Milliseconds (Get-Random -Minimum 170 -Maximum 360)
-      [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
-      Start-Sleep -Milliseconds (Get-Random -Minimum 110 -Maximum 220)
-    }
-    $esc = [regex]::Replace([string]$ch, '([+^%~(){}\\[\\]])', '{$1}')
+    $esc = [regex]::Replace([string]$ch, '([+^%~(){}\[\]])', '{$1}')
     [System.Windows.Forms.SendKeys]::SendWait($esc)
-    $d = Get-Random -Minimum ([Math]::Max(35, [int]($baseMs * 0.6))) -Maximum ([int]($baseMs * 1.45))
+    $minD = [Math]::Max(35, [int]($baseMs * 0.6))
+    $maxD = [Math]::Max($minD + 20, [int]($baseMs * 1.45))
+    $d = Get-Random -Minimum $minD -Maximum $maxD
     if ($ch -eq ' ' -or $ch -eq '=' -or $ch -eq ':') { $d += Get-Random -Minimum 60 -Maximum 160 }
     Start-Sleep -Milliseconds $d
   }
@@ -499,12 +483,12 @@ if ($path -and (Test-Path $path)) {
 }
 
 $regions = @("Midwest", "Coastal", "Central", "Highland", "Metro", "Harbor", "Summit", "Valley", "Mesa", "Delta")
-$notes = @("Verified", "Adjusted Q3", "Rechecked sum", "Updated forecast", "Reviewed OK", "Corrected typo")
+$notes = @("Verified", "Adjusted Q3", "Rechecked sum", "Updated forecast", "Reviewed OK", "Confirmed")
 $endTime = (Get-Date).AddMinutes({{DURATION_MIN}})
 $added = 0
 
 [ExcelAwake]::SetThreadExecutionState([ExcelAwake]::ES_CONTINUOUS -bor [ExcelAwake]::ES_SYSTEM_REQUIRED -bor [ExcelAwake]::ES_DISPLAY_REQUIRED) | Out-Null
-Write-Host "Starting human-paced Excel editing. Keep Excel focused! Ctrl+C to stop." -ForegroundColor Cyan
+Write-Host "Starting clean human-paced Excel editing. Keep Excel focused! Ctrl+C to stop." -ForegroundColor Cyan
 Start-Sleep -Seconds 3
 
 try {
@@ -517,7 +501,9 @@ try {
     $ws.Cells.Item($editRow, $editCol).Select() | Out-Null
     Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 1200)
     $oldVal = [string]$ws.Cells.Item($editRow, $editCol).Value2
-    $newNum = [int]([int]$oldVal + (Get-Random -Minimum -1800 -Maximum 2600))
+    $parsedOld = 0.0
+    if (-not [double]::TryParse($oldVal, [ref]$parsedOld)) { $parsedOld = 42000 }
+    $newNum = [int]([Math]::Round($parsedOld) + (Get-Random -Minimum -1800 -Maximum 2600))
     if ($newNum -lt 12000) { $newNum = 12000 + (Get-Random -Minimum 500 -Maximum 4500) }
     [System.Windows.Forms.SendKeys]::SendWait("{F2}")
     Start-Sleep -Milliseconds 260
@@ -525,9 +511,9 @@ try {
       [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
       Start-Sleep -Milliseconds (Get-Random -Minimum 55 -Maximum 110)
     }
-    Send-CharHuman -Text ([string]$newNum) -TypoChance 9
+    Send-CharHuman -Text ([string]$newNum)
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Write-Host ("[{0}] Corrected R{1}C{2}: {3} -> {4}" -f (Get-Date -Format "HH:mm:ss"), $editRow, $editCol, $oldVal, $newNum)
+    Write-Host ("[{0}] Updated R{1}C{2}: {3} -> {4}" -f (Get-Date -Format "HH:mm:ss"), $editRow, $editCol, $oldVal, $newNum)
     Start-Sleep -Seconds (Get-Random -Minimum 2 -Maximum 5)
 
     # 2) Append a new row filled with random values typed char-by-char
@@ -544,7 +530,7 @@ try {
       for ($c = 0; $c -lt $rowItems.Count; $c++) {
         $ws.Cells.Item($nr, $c + 1).Select() | Out-Null
         Start-Sleep -Milliseconds (Get-Random -Minimum 180 -Maximum 420)
-        Send-CharHuman -Text $rowItems[$c] -TypoChance 6
+        Send-CharHuman -Text $rowItems[$c]
         [System.Windows.Forms.SendKeys]::SendWait("{TAB}")
         Start-Sleep -Milliseconds (Get-Random -Minimum 160 -Maximum 380)
       }
@@ -556,7 +542,7 @@ try {
       $ws.Cells.Item($editRow, 7).Select() | Out-Null
       [System.Windows.Forms.SendKeys]::SendWait("{F2}")
       for ($b = 0; $b -lt 20; $b++) { [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}"); Start-Sleep -Milliseconds 30 }
-      Send-CharHuman -Text ($notes | Get-Random) -TypoChance 7
+      Send-CharHuman -Text ($notes | Get-Random)
       [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     }
 
@@ -786,7 +772,9 @@ try {
       5 { Test-Connection -Count 1 localhost | Select-Object Address, ResponseTime | Format-Table -AutoSize }
     }
 
-    Start-Sleep -Seconds (Get-Random -Minimum {{PAUSE_MIN}} -Maximum {{PAUSE_MAX}})
+    $pMin = [int]{{PAUSE_MIN}}
+    $pMax = [Math]::Max($pMin + 1, ([int]{{PAUSE_MAX}}) + 1)
+    Start-Sleep -Seconds (Get-Random -Minimum $pMin -Maximum $pMax)
   }
 } finally {
   [AwakeState]::SetThreadExecutionState([AwakeState]::ES_CONTINUOUS) | Out-Null
@@ -853,7 +841,9 @@ try {
     $ny = [Math]::Max(60, [Math]::Min($b.Height - 60, $p.Y + (Get-Random -Minimum -90 -Maximum 90)))
     Move-Arc -tx $nx -ty $ny
     [System.Windows.Forms.SendKeys]::SendWait("{{KEY_NAME}}")
-    Start-Sleep -Seconds (Get-Random -Minimum {{PAUSE_MIN}} -Maximum {{PAUSE_MAX}})
+    $pMin = [int]{{PAUSE_MIN}}
+    $pMax = [Math]::Max($pMin + 1, ([int]{{PAUSE_MAX}}) + 1)
+    Start-Sleep -Seconds (Get-Random -Minimum $pMin -Maximum $pMax)
   }
 } finally {
   [WinMouse]::SetThreadExecutionState(0x80000000) | Out-Null
@@ -901,13 +891,15 @@ $endTime = (Get-Date).AddMinutes({{DURATION_MIN}})
 $sheetCount = $wb.Sheets.Count
 Write-Host ("Attached to: {0} ({1} sheets) for {{DURATION_MIN}} min" -f $wb.Name, $sheetCount) -ForegroundColor Cyan
 
+$sheetOrder = @(1..$sheetCount | ForEach-Object { $wb.Sheets.Item($_).Name })
+if ($startSheet -and ($sheetOrder -contains $startSheet)) {
+  $sheetOrder = @($startSheet) + @($sheetOrder | Where-Object { $_ -ne $startSheet })
+}
+
 while ((Get-Date) -lt $endTime) {
-  for ($s = 1; $s -le $sheetCount; $s++) {
+  foreach ($sName in $sheetOrder) {
     if ((Get-Date) -ge $endTime) { break }
-    $ws = $wb.Sheets.Item($s)
-    if ($startSheet -and $ws.Name -ne $startSheet -and $s -eq 1) {
-      $ws = $wb.Sheets.Item($startSheet)
-    }
+    $ws = $wb.Sheets.Item($sName)
     $ws.Activate() | Out-Null
 
     $row = Get-Random -Minimum 2 -Maximum 22
@@ -915,7 +907,9 @@ while ((Get-Date) -lt $endTime) {
     $ws.Cells.Item($row, $col).Select() | Out-Null
 
     $excel.ActiveWindow.SmallScroll((Get-Random -Minimum 1 -Maximum 5), 0, 0, 0) | Out-Null
-    Start-Sleep -Seconds (Get-Random -Minimum {{PAUSE_MIN}} -Maximum {{PAUSE_MAX}})
+    $pMin = [int]{{PAUSE_MIN}}
+    $pMax = [Math]::Max($pMin + 1, ([int]{{PAUSE_MAX}}) + 1)
+    Start-Sleep -Seconds (Get-Random -Minimum $pMin -Maximum $pMax)
     $excel.ActiveWindow.SmallScroll(0, (Get-Random -Minimum 1 -Maximum 4), 0, 0) | Out-Null
     Start-Sleep -Seconds (Get-Random -Minimum 4 -Maximum 9)
   }
@@ -968,8 +962,10 @@ foreach ($ws in $wb.Worksheets) {
 }
 
 $excel.CalculateUntilAsyncQueriesDone()
-if ("{{SHEET_NAME}}") {
-  $wb.Sheets.Item("{{SHEET_NAME}}").Activate() | Out-Null
+$targetSheet = "{{SHEET_NAME}}"
+if ($targetSheet) {
+  $matchSheet = $wb.Sheets | Where-Object { $_.Name -eq $targetSheet } | Select-Object -First 1
+  if ($matchSheet) { $matchSheet.Activate() | Out-Null }
 }
 $wb.Save()
 Write-Host ("[{0}] Saved and refreshed successfully." -f (Get-Date -Format "HH:mm:ss")) -ForegroundColor Green`,
@@ -1003,7 +999,9 @@ $excel = New-Object -ComObject Excel.Application
 $excel.Visible = $true
 $wb = $excel.Workbooks.Open($csvPath)
 $ws = $wb.Worksheets.Item(1)
-$ws.Name = "{{SHEET_NAME}}"
+$rawSheetName = ("{{SHEET_NAME}}" -replace '[\\/\?\*\[\]:]', '_').Trim()
+if (-not $rawSheetName) { $rawSheetName = "Formatted Data" }
+$ws.Name = $rawSheetName.Substring(0, [Math]::Min(31, $rawSheetName.Length))
 
 $header = $ws.Range("1:1")
 $header.Font.Bold = $true
@@ -1061,9 +1059,9 @@ Public Sub ReviewRangeWithPacing()
                 formulaCount = formulaCount + 1
             End If
 
-            delayMs = ({{MIN_MS}} + Int(Rnd * ({{MAX_MS}} - {{MIN_MS}}))) / 1000
+            delayMs = ({{MIN_MS}} + Int(Rnd * Application.Max(1, {{MAX_MS}} - {{MIN_MS}}))) / 1000
             startTime = Timer
-            Do While Timer < startTime + delayMs
+            Do While (Timer - startTime + IIf(Timer < startTime, 86400#, 0#)) < delayMs
                 DoEvents
             Loop
         End If
@@ -1092,14 +1090,16 @@ End Sub`,
   Demonstrates live workbook automation with natural keystroke pacing.
 #>
 
-$wpm = [Math]::Max(15, {{WPM}})
+$wpm = [Math]::Max(15, [Math]::Min(120, {{WPM}}))
 $charDelayMs = [int](60000 / ($wpm * 5))
 
 $excel = New-Object -ComObject Excel.Application
 $excel.Visible = $true
 $wb = $excel.Workbooks.Add()
 $ws = $wb.Worksheets.Item(1)
-$ws.Name = "{{SHEET_NAME}}"
+$rawSheetName = ("{{SHEET_NAME}}" -replace '[\\/\?\*\[\]:]', '_').Trim()
+if (-not $rawSheetName) { $rawSheetName = "Quarterly Summary" }
+$ws.Name = $rawSheetName.Substring(0, [Math]::Min(31, $rawSheetName.Length))
 
 $rows = @(
   @("Region", "Q1", "Q2", "Q3", "Q4", "Total"),
@@ -1156,7 +1156,7 @@ if ($savePath) {
   Displays natural typing cadence for demos, screen recordings, or labs.
 #>
 
-$wpm = [Math]::Max(15, {{WPM}})
+$wpm = [Math]::Max(15, [Math]::Min(120, {{WPM}}))
 $baseMs = [int](60000 / ($wpm * 5))
 $endTime = (Get-Date).AddMinutes({{DURATION_MIN}})
 $colors = @("Green", "Cyan", "Yellow", "White")
@@ -1168,7 +1168,7 @@ function Write-HumanCommand {
   foreach ($ch in $Command.ToCharArray()) {
     Write-Host $ch -NoNewline
     $minD = [Math]::Max(20, $baseMs - 45)
-    $maxD = $baseMs + 75
+    $maxD = [Math]::Max($minD + 20, $baseMs + 75)
     $ms = Get-Random -Minimum $minD -Maximum $maxD
     if ($ch -eq ' ') { $ms += 55 }
     Start-Sleep -Milliseconds $ms
@@ -1201,7 +1201,7 @@ export const DEFAULT_SIM_CONFIG: SimulatorConfig = {
   consoleColors: true,
   runBasicCommands: true,
   typingWpm: 52,
-  simulateTypos: true,
+  simulateTypos: false,
   keystrokeChoice: 'ArrowCycle',
   durationMinutes: 0,
   forwardToBridge: false,

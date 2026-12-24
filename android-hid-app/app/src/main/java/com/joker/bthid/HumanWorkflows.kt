@@ -5,12 +5,32 @@ import java.util.Calendar
 import kotlin.random.Random
 
 /**
- * Natural, humane unattended workflows executed directly from the phone over Bluetooth HID.
+ * Natural, clean unattended workflows executed directly from the phone over Bluetooth HID.
  * Includes curved Bezier cursor motion, variable scroll bursts, dead-zone reading rests,
- * burst typing with QWERTY typos + Backspace fixes, safe shortcut variety, and multi-step
+ * smooth zero-typo burst typing, safe shortcut variety, and multi-step
  * Session Routines (Research, Spreadsheet/Doc Review, Excel Live Edit, PowerShell, Keep-Awake, Playlist).
  */
 object HumanWorkflows {
+
+    @Volatile private var skipRequested = false
+
+    fun requestSkipCurrentStep() {
+        skipRequested = true
+    }
+
+    fun clearSkipRequest() {
+        skipRequested = false
+    }
+
+    data class QueueProgress(
+        val round: Int,
+        val stepIndex: Int,
+        val totalSteps: Int,
+        val stepName: String,
+        val remainingStepSec: Int,
+        val inBreakGap: Boolean,
+        val statusText: String
+    )
 
     data class SimulatorConfig(
         val mode: String = "excel", // "excel", "research", "review", "powershell", "keepawake", "playlist"
@@ -18,7 +38,7 @@ object HumanWorkflows {
         val intervalMaxSec: Int = 18,
         val durationMinutes: Int = 0, // 0 = run until stopped; -1 = randomized 25–45 min session
         val typingWpm: Int = 48,
-        val simulateTypos: Boolean = true,
+        val simulateTypos: Boolean = false,
         val scrollBack: Boolean = true,
         val allowDeadZoneResting: Boolean = true,
         val allowSafeShortcuts: Boolean = true,
@@ -79,7 +99,7 @@ object HumanWorkflows {
 
     private suspend fun sleepInterruptible(service: JokerHidService, totalMs: Long, label: String, onStep: (String) -> Unit) {
         var remaining = totalMs
-        while (remaining > 0L) {
+        while (remaining > 0L && !skipRequested) {
             service.waitIfPaused()
             val slice = minOf(remaining, 1000L)
             delay(slice)
@@ -110,7 +130,7 @@ object HumanWorkflows {
             delay(600L)
         }
 
-        while (System.currentTimeMillis() < endMs) {
+        while (System.currentTimeMillis() < endMs && !skipRequested) {
             service.waitIfPaused()
 
             if (!isInsideWorkHours(cfg)) {
@@ -123,6 +143,13 @@ object HumanWorkflows {
                 onStep("Automatic break pause (${cfg.breakPauseMin} min)...")
                 sleepInterruptible(service, cfg.breakPauseMin * 60_000L, "Scheduled break", onStep)
                 nextBreakAtMs = System.currentTimeMillis() + 45 * 60_000L
+                continue
+            }
+
+            if (cfg.mode == "idle") {
+                val remSec = if (endMs == Long.MAX_VALUE) 60 else ((endMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                onStep("Quiet break — resting cursor (${remSec}s left)")
+                sleepInterruptible(service, minOf(5_000L, (endMs - System.currentTimeMillis()).coerceAtLeast(0L)), "Quiet break", onStep)
                 continue
             }
 
@@ -164,16 +191,150 @@ object HumanWorkflows {
                 }
             }
 
+            if (skipRequested) break
+
             // Occasional harmless navigation shortcut (Ctrl+Tab / Ctrl+Shift+Tab / Alt+Tab / Ctrl+F)
             if (cfg.allowSafeShortcuts && activeMode != "powershell" && Random.nextInt(100) < 28) {
                 performSafeShortcut(service, cfg, cycle, onStep)
             }
 
-            val waitMs = randomIntervalMs(cfg)
-            sleepInterruptible(service, waitMs, "Cycle #$cycle complete — cooling down", onStep)
+            val remainingMs = if (endMs == Long.MAX_VALUE) randomIntervalMs(cfg) else (endMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            val waitMs = minOf(randomIntervalMs(cfg), remainingMs)
+            if (waitMs > 0L && !skipRequested) {
+                sleepInterruptible(service, waitMs, "Cycle #$cycle complete — cooling down", onStep)
+            }
         }
 
-        onStep("Completed $effectiveDurationMin min session ($cycle cycles).")
+        if (skipRequested) {
+            onStep("Skipped to next workflow...")
+        } else {
+            onStep("Completed $effectiveDurationMin min session ($cycle cycles).")
+        }
+    }
+
+    /**
+     * Runs an ordered list of workflow presets end-to-end for hours.
+     * Supports single pass (targetTotalHours = 0) or looping until targetTotalHours elapses,
+     * with randomized transition breaks and Skip support between presets.
+     */
+    suspend fun runWorkflowQueue(
+        service: JokerHidService,
+        queue: List<WorkflowStore.QueueItem>,
+        settings: WorkflowStore.QueueSettings,
+        onProgress: (QueueProgress) -> Unit
+    ) {
+        if (queue.isEmpty()) return
+        val startMs = System.currentTimeMillis()
+        val marathonEndMs = if (settings.targetTotalHours > 0) {
+            startMs + settings.targetTotalHours * 3_600_000L
+        } else {
+            Long.MAX_VALUE
+        }
+        val loGap = settings.gapMinSec.coerceIn(5, 300)
+        val hiGap = maxOf(loGap, settings.gapMaxSec.coerceIn(5, 600))
+        var round = 1
+
+        while (true) {
+            for ((idx, item) in queue.withIndex()) {
+                if (System.currentTimeMillis() >= marathonEndMs) {
+                    onProgress(
+                        QueueProgress(
+                            round,
+                            queue.lastIndex,
+                            queue.size,
+                            item.name,
+                            0,
+                            false,
+                            "Marathon complete (${settings.targetTotalHours}h target reached)."
+                        )
+                    )
+                    return
+                }
+
+                skipRequested = false
+                service.waitIfPaused()
+                service.ensureCapsLockOff()
+
+                val stepDurationMin = item.durationMinutes.coerceIn(1, 240)
+                val stepStartMs = System.currentTimeMillis()
+                val stepEndMs = minOf(stepStartMs + stepDurationMin * 60_000L, marathonEndMs)
+                val effectiveMins = ((stepEndMs - stepStartMs) / 60_000L).toInt().coerceAtLeast(1)
+                val cfg = item.toSimulatorConfig().copy(durationMinutes = effectiveMins)
+
+                onProgress(
+                    QueueProgress(
+                        round,
+                        idx,
+                        queue.size,
+                        item.name,
+                        ((stepEndMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0),
+                        false,
+                        "Pass $round · Step ${idx + 1}/${queue.size}: ${item.name} (${effectiveMins}m)"
+                    )
+                )
+
+                runSimulator(service, cfg) { stepText ->
+                    val remSec = ((stepEndMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+                    onProgress(
+                        QueueProgress(
+                            round,
+                            idx,
+                            queue.size,
+                            item.name,
+                            remSec,
+                            false,
+                            "[$round] ${idx + 1}/${queue.size} ${item.name} · $stepText"
+                        )
+                    )
+                }
+
+                skipRequested = false
+                if (System.currentTimeMillis() >= marathonEndMs) {
+                    break
+                }
+
+                // Transition break gap between workflows (except after the final step of a single pass)
+                val isVeryLastSinglePass = settings.targetTotalHours == 0 && idx == queue.lastIndex
+                if (!isVeryLastSinglePass) {
+                    val gapSec = Random.nextInt(loGap, hiGap + 1)
+                    var left = gapSec
+                    while (left > 0 && !skipRequested && System.currentTimeMillis() < marathonEndMs) {
+                        service.waitIfPaused()
+                        val nextName = queue[(idx + 1) % queue.size].name
+                        onProgress(
+                            QueueProgress(
+                                round,
+                                idx,
+                                queue.size,
+                                item.name,
+                                left,
+                                true,
+                                "Break (${left}s) → Next: $nextName"
+                            )
+                        )
+                        delay(1000L)
+                        left--
+                    }
+                    skipRequested = false
+                }
+            }
+
+            if (settings.targetTotalHours == 0) {
+                onProgress(
+                    QueueProgress(
+                        round,
+                        queue.lastIndex,
+                        queue.size,
+                        queue.last().name,
+                        0,
+                        false,
+                        "Queue finished! Completed all ${queue.size} workflows end-to-end."
+                    )
+                )
+                return
+            }
+            round++
+        }
     }
 
     /**
@@ -218,7 +379,7 @@ object HumanWorkflows {
             onStep("[$cycle] Research: Alt+Tab -> typing short note...")
             service.sendKeySuspend(HidDescriptors.KEY_TAB, HidDescriptors.MOD_LEFT_ALT)
             delay(Random.nextLong(650, 1250))
-            service.typeTextHuman(note, cfg.typingWpm, cfg.simulateTypos)
+            service.typeTextHuman(note, cfg.typingWpm, simulateTypos = false, exactMode = true)
             service.sendKeySuspend(HidDescriptors.KEY_ENTER)
             delay(Random.nextLong(900, 2100))
             onStep("[$cycle] Research: Alt+Tab back to browser...")
@@ -296,7 +457,7 @@ object HumanWorkflows {
                 onStep("[$cycle] Safe shortcut: Ctrl+F -> \"$term\" -> Esc")
                 service.sendKeySuspend(HidDescriptors.KEY_F, HidDescriptors.MOD_LEFT_CTRL)
                 delay(Random.nextLong(320, 620))
-                service.typeTextHuman(term, cfg.typingWpm, cfg.simulateTypos)
+                service.typeTextHuman(term, cfg.typingWpm, simulateTypos = false, exactMode = true)
                 delay(Random.nextLong(1500, 3200))
                 service.sendKeySuspend(HidDescriptors.KEY_ESC)
             }
@@ -340,7 +501,7 @@ object HumanWorkflows {
             service.sendKeySuspend(HidDescriptors.KEY_BACKSPACE)
             delay(Random.nextLong(55, 115))
         }
-        service.typeTextHuman(corrected, cfg.typingWpm, cfg.simulateTypos)
+        service.typeTextHuman(corrected, cfg.typingWpm, simulateTypos = false, exactMode = true)
         service.sendKeySuspend(HidDescriptors.KEY_ENTER)
         delay(Random.nextLong(900, 2200))
 
@@ -360,7 +521,7 @@ object HumanWorkflows {
             delay(220)
             for (value in listOf(region, q1, q2, q3, q4, formula, note)) {
                 service.waitIfPaused()
-                service.typeTextHuman(value, cfg.typingWpm, cfg.simulateTypos)
+                service.typeTextHuman(value, cfg.typingWpm, simulateTypos = false, exactMode = true)
                 service.sendKeySuspend(HidDescriptors.KEY_TAB)
                 delay(Random.nextLong(160, 440))
             }
@@ -387,7 +548,7 @@ object HumanWorkflows {
         val cmd = consoleCommands.random()
         onStep("[$cycle] Typing: ${cmd.take(34)}")
         service.moveMouseSmooth(Random.nextInt(-60, 61), Random.nextInt(-40, 41))
-        service.typeTextHuman(cmd, cfg.typingWpm, cfg.simulateTypos)
+        service.typeTextHuman(cmd, cfg.typingWpm, simulateTypos = false, exactMode = true)
         delay(Random.nextLong(220, 480))
         service.sendKeySuspend(HidDescriptors.KEY_ENTER)
 
@@ -414,21 +575,21 @@ object HumanWorkflows {
     suspend fun runExcelHumanWorkflow(
         service: JokerHidService,
         wpm: Int,
-        typos: Boolean,
+        @Suppress("UNUSED_PARAMETER") typos: Boolean = false,
         onStep: (String) -> Unit
-    ) = runSimulator(service, SimulatorConfig(mode = "excel", typingWpm = wpm, simulateTypos = typos), onStep)
+    ) = runSimulator(service, SimulatorConfig(mode = "excel", typingWpm = wpm, simulateTypos = false), onStep)
 
     suspend fun runPowerShellHumanWorkflow(
         service: JokerHidService,
         wpm: Int,
-        typos: Boolean,
+        @Suppress("UNUSED_PARAMETER") typos: Boolean = false,
         onStep: (String) -> Unit
-    ) = runSimulator(service, SimulatorConfig(mode = "powershell", typingWpm = wpm, simulateTypos = typos), onStep)
+    ) = runSimulator(service, SimulatorConfig(mode = "powershell", typingWpm = wpm, simulateTypos = false), onStep)
 
     suspend fun runMixedWorkSession(
         service: JokerHidService,
         wpm: Int,
-        typos: Boolean,
+        @Suppress("UNUSED_PARAMETER") typos: Boolean = false,
         onStep: (String) -> Unit
-    ) = runSimulator(service, SimulatorConfig(mode = "playlist", typingWpm = wpm, simulateTypos = typos), onStep)
+    ) = runSimulator(service, SimulatorConfig(mode = "playlist", typingWpm = wpm, simulateTypos = false), onStep)
 }

@@ -7,6 +7,8 @@ import {
   Download,
   Play,
   Plus,
+  Shuffle,
+  SkipForward,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -16,6 +18,11 @@ import {
   SAFE_CONSOLE_COMMANDS,
   generateDynamicPowerShellScript,
 } from '../scripts/library';
+import {
+  QUEUE_PRESETS,
+  formatMinutesTotal,
+  presetToPlaylistStep,
+} from '../scripts/presets';
 
 interface Point {
   x: number;
@@ -87,13 +94,6 @@ const REVIEW_NOTES = [
   'Audit passed', 'Fixed variance', 'Q4 forecast', 'Confirmed',
 ];
 
-const KEY_NEIGHBORS: Record<string, string> = {
-  q: 'w', w: 'e', e: 'r', r: 't', t: 'y', y: 'u', u: 'i', i: 'o', o: 'p', p: 'o',
-  a: 's', s: 'd', d: 'f', f: 'g', g: 'h', h: 'j', j: 'k', k: 'l', l: 'k',
-  z: 'x', x: 'c', c: 'v', v: 'b', b: 'n', n: 'm', m: 'n',
-  '0': '9', '1': '2', '2': '3', '3': '4', '4': '5', '5': '6', '6': '7', '7': '8', '8': '9', '9': '8',
-};
-
 function fmtMoney(n: number): string {
   return '$' + Math.round(n).toLocaleString('en-US');
 }
@@ -163,6 +163,16 @@ export function ActivitySimulator({
   const [deadZoneNow, setDeadZoneNow] = useState(false);
   const [playlistIndex, setPlaylistIndex] = useState(0);
   const [playlistStepSecLeft, setPlaylistStepSecLeft] = useState(0);
+  const [queuePass, setQueuePass] = useState(1);
+  const [showPresetPicker, setShowPresetPicker] = useState(false);
+  const [queueTargetHours, setQueueTargetHours] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('joker_queue_hours_v1'));
+      return Number.isFinite(saved) && saved >= 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [consoleColorIdx, setConsoleColorIdx] = useState(0);
   const [wakeLockOn, setWakeLockOn] = useState(false);
   const [psLines, setPsLines] = useState<string[]>([
@@ -184,7 +194,27 @@ export function ActivitySimulator({
     elapsedActive: 0,
     breakLeft: 0,
   });
-  const playlistRef = useRef<{ idx: number; secLeft: number }>({ idx: 0, secLeft: 0 });
+  const playlistRef = useRef<{ idx: number; secLeft: number; pass: number }>({ idx: 0, secLeft: 0, pass: 1 });
+  const queueHoursRef = useRef(queueTargetHours);
+  const elapsedRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    queueHoursRef.current = queueTargetHours;
+    try {
+      localStorage.setItem('joker_queue_hours_v1', String(queueTargetHours));
+    } catch {
+      // ignore storage errors
+    }
+  }, [queueTargetHours]);
 
   useEffect(() => {
     excelRowsRef.current = excelRows;
@@ -301,16 +331,18 @@ export function ActivitySimulator({
       setDeadZoneNow(false);
       setPlaylistIndex(0);
       setPlaylistStepSecLeft(0);
+      setQueuePass(1);
       breakStateRef.current = { elapsedActive: 0, breakLeft: 0 };
-      playlistRef.current = { idx: 0, secLeft: 0 };
+      playlistRef.current = { idx: 0, secLeft: 0, pass: 1 };
       return;
     }
 
     if (configRef.current.playlistEnabled && configRef.current.playlist.length > 0) {
       const firstSec = Math.max(1, configRef.current.playlist[0].minutes) * 60;
-      playlistRef.current = { idx: 0, secLeft: firstSec };
+      playlistRef.current = { idx: 0, secLeft: firstSec, pass: 1 };
       setPlaylistIndex(0);
       setPlaylistStepSecLeft(firstSec);
+      setQueuePass(1);
     }
 
     const id = window.setInterval(() => {
@@ -343,24 +375,34 @@ export function ActivitySimulator({
 
       if (cfg.playlistEnabled && cfg.playlist.length > 0) {
         if (playlistRef.current.secLeft <= 1) {
+          const isEndOfPass = playlistRef.current.idx >= cfg.playlist.length - 1;
+          if (isEndOfPass && queueHoursRef.current === 0) {
+            onSetRunning(false);
+            return;
+          }
           const nextIdx = (playlistRef.current.idx + 1) % cfg.playlist.length;
+          const nextPass = isEndOfPass ? playlistRef.current.pass + 1 : playlistRef.current.pass;
           const nextSec = Math.max(1, cfg.playlist[nextIdx].minutes) * 60;
-          playlistRef.current = { idx: nextIdx, secLeft: nextSec };
+          playlistRef.current = { idx: nextIdx, secLeft: nextSec, pass: nextPass };
           setPlaylistIndex(nextIdx);
           setPlaylistStepSecLeft(nextSec);
+          setQueuePass(nextPass);
         } else {
           playlistRef.current.secLeft -= 1;
           setPlaylistStepSecLeft(playlistRef.current.secLeft);
         }
       }
 
-      setElapsedSec((prev) => {
-        const next = prev + 1;
-        if (cfg.durationMinutes > 0 && next >= cfg.durationMinutes * 60) {
-          onSetRunning(false);
-        }
-        return next;
-      });
+      const nextElapsed = elapsedRef.current + 1;
+      elapsedRef.current = nextElapsed;
+      setElapsedSec(nextElapsed);
+      const limitMinutes =
+        cfg.playlistEnabled && queueHoursRef.current > 0
+          ? queueHoursRef.current * 60
+          : cfg.durationMinutes;
+      if (limitMinutes > 0 && nextElapsed >= limitMinutes * 60) {
+        onSetRunning(false);
+      }
     }, 1000);
     return () => window.clearInterval(id);
   }, [running, onSetRunning]);
@@ -425,24 +467,6 @@ export function ActivitySimulator({
       for (let i = 0; i < targetValue.length; i++) {
         if (cancelled) return;
         const ch = targetValue[i];
-        const lower = ch.toLowerCase();
-        const doTypo =
-          configRef.current.simulateTypos &&
-          lower in KEY_NEIGHBORS &&
-          Math.random() < 0.08;
-
-        if (doTypo) {
-          buf += KEY_NEIGHBORS[lower];
-          onUpdate(buf);
-          // Notice the mistake: 300-600ms hesitation before Backspace
-          await sleep(300 + Math.random() * 300);
-          if (cancelled) return;
-          buf = buf.slice(0, -1);
-          onUpdate(buf);
-          await sleep(95 + Math.random() * 130);
-          if (cancelled) return;
-        }
-
         buf += ch;
         onUpdate(buf);
         burstLeft -= 1;
@@ -497,9 +521,9 @@ export function ActivitySimulator({
           setEditingText('');
           await typeIntoCallback('', step.text, false, (val) => setEditingText(val));
           if (cancelled) return;
-          setExcelRows((prev) =>
-            prev.map((row, i) => (i === newIdx ? step.apply(row) : row))
-          );
+          const updatedRows = excelRowsRef.current.map((row, i) => (i === newIdx ? step.apply(row) : row));
+          excelRowsRef.current = updatedRows;
+          setExcelRows(updatedRows);
           setEditingText(null);
           await sleep(180 + Math.random() * 240);
         }
@@ -694,6 +718,7 @@ export function ActivitySimulator({
     if (running) {
       onSetRunning(false);
     } else {
+      elapsedRef.current = 0;
       setElapsedSec(0);
       onSetRunning(true);
     }
@@ -704,6 +729,7 @@ export function ActivitySimulator({
       onConfigChange({
         ...config,
         mode,
+        playlistEnabled: false,
         intervalMinSec: 2,
         intervalMaxSec: 6,
         moveRadius: 120,
@@ -716,6 +742,7 @@ export function ActivitySimulator({
       onConfigChange({
         ...config,
         mode,
+        playlistEnabled: false,
         intervalMinSec: 3,
         intervalMaxSec: 8,
         moveRadius: 85,
@@ -728,6 +755,7 @@ export function ActivitySimulator({
       onConfigChange({
         ...config,
         mode,
+        playlistEnabled: false,
         intervalMinSec: 5,
         intervalMaxSec: 12,
         moveRadius: 42,
@@ -740,6 +768,7 @@ export function ActivitySimulator({
       onConfigChange({
         ...config,
         mode,
+        playlistEnabled: false,
         intervalMinSec: 2,
         intervalMaxSec: 5,
         moveRadius: 110,
@@ -832,6 +861,27 @@ export function ActivitySimulator({
     copy.splice(target, 0, item);
     onConfigChange({ ...config, playlist: copy });
   };
+
+  const handleSkipQueueStep = () => {
+    if (!running || !config.playlistEnabled || config.playlist.length === 0) return;
+    const nextIdx = (playlistRef.current.idx + 1) % config.playlist.length;
+    const nextPass = nextIdx === 0 ? playlistRef.current.pass + 1 : playlistRef.current.pass;
+    const nextSec = Math.max(1, config.playlist[nextIdx].minutes) * 60;
+    playlistRef.current = { idx: nextIdx, secLeft: nextSec, pass: nextPass };
+    setPlaylistIndex(nextIdx);
+    setPlaylistStepSecLeft(nextSec);
+    setQueuePass(nextPass);
+  };
+
+  const handleFill20Presets = (shuffle: boolean) => {
+    const pool = shuffle
+      ? [...QUEUE_PRESETS].sort(() => Math.random() - 0.5)
+      : QUEUE_PRESETS;
+    const chosen = pool.slice(0, 20).map(presetToPlaylistStep);
+    onConfigChange({ ...config, playlistEnabled: true, playlist: chosen });
+  };
+
+  const totalQueueMinutes = config.playlist.reduce((acc, s) => acc + s.minutes, 0);
 
   return (
     <div className="mx-auto w-full max-w-[1280px] px-4 py-8 sm:px-6 lg:px-8">
@@ -1259,9 +1309,9 @@ export function ActivitySimulator({
             )}
           </div>
 
-          {/* Multi-Step Activity Playlist Builder */}
+          {/* End-to-End Multi-Hour Workflow Queue (Marathon) */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   <input
@@ -1272,23 +1322,125 @@ export function ActivitySimulator({
                     }
                     className="h-4 w-4 rounded accent-teal-700"
                   />
-                  Multi-step activity playlist
+                  End-to-end workflow queue ({config.playlist.length} steps · {formatMinutesTotal(totalQueueMinutes)})
                 </label>
                 <p className="mt-0.5 pl-6 text-xs text-slate-500 dark:text-slate-400">
-                  Automatically rotate Excel, PowerShell, and idle pauses in a loop (also exported in your .ps1 script).
+                  Queue 20+ presets to run one after another for hours{running && config.playlistEnabled ? ` · Pass ${queuePass}, Step ${(playlistIndex % Math.max(1, config.playlist.length)) + 1}/${config.playlist.length}` : ''}.
                 </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {running && config.playlistEnabled && (
+                  <button
+                    type="button"
+                    onClick={handleSkipQueueStep}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-teal-600/40 bg-teal-50 px-2.5 text-xs font-medium text-teal-800 hover:bg-teal-100 dark:bg-teal-950/50 dark:text-teal-300"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                    Skip step
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleFill20Presets(false)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-teal-700 px-2.5 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500"
+                >
+                  Fill 20 presets
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleFill20Presets(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  Random 20
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddPlaylistStep}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add step
+                </button>
+              </div>
+            </div>
+
+            {/* Marathon target hours selector */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs dark:bg-slate-950/60">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-slate-600 dark:text-slate-400">Run target:</span>
+                {[
+                  [0, 'Once'],
+                  [2, '2h'],
+                  [4, '4h'],
+                  [6, '6h'],
+                  [8, '8h'],
+                  [12, '12h'],
+                ].map(([h, label]) => (
+                  <button
+                    key={String(h)}
+                    type="button"
+                    onClick={() => setQueueTargetHours(Number(h))}
+                    className={`h-7 rounded-md px-2.5 font-medium transition-colors ${
+                      queueTargetHours === h
+                        ? 'bg-teal-700 text-white dark:bg-teal-600'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:text-slate-900 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
               <button
                 type="button"
-                onClick={handleAddPlaylistStep}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                onClick={() => setShowPresetPicker((prev) => !prev)}
+                className="font-medium text-teal-700 hover:underline dark:text-teal-400"
               >
-                <Plus className="h-3.5 w-3.5" />
-                Add step
+                {showPresetPicker ? 'Hide 24 presets' : 'Browse 24 presets'}
               </button>
             </div>
 
-            <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+            {/* Expandable 24-Preset Picker */}
+            {showPresetPicker && (
+              <div className="mt-3 grid max-h-64 grid-cols-1 gap-2 overflow-y-auto rounded-xl border border-slate-200 p-3 sm:grid-cols-2 dark:border-slate-800">
+                {QUEUE_PRESETS.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: preset.colorHex }}
+                        />
+                        <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {preset.name}
+                        </span>
+                      </div>
+                      <div className="pl-3.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {preset.mode} · {preset.minutes}m
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onConfigChange({
+                          ...config,
+                          playlistEnabled: true,
+                          playlist: [...config.playlist, presetToPlaylistStep(preset)],
+                        })
+                      }
+                      className="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      + Add
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-4 max-h-[420px] divide-y divide-slate-100 overflow-y-auto pr-1 dark:divide-slate-800">
               {config.playlist.map((step, idx) => {
                 const isActive =
                   running && config.playlistEnabled && idx === playlistIndex % config.playlist.length;
@@ -1299,10 +1451,21 @@ export function ActivitySimulator({
                       isActive ? 'text-teal-700 dark:text-teal-300' : 'text-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-5 font-mono text-xs text-slate-400 tabular-nums">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="w-6 font-mono text-xs text-slate-400 tabular-nums">
                         {idx + 1}.
                       </span>
+                      {step.colorHex && (
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: step.colorHex }}
+                        />
+                      )}
+                      {step.name && (
+                        <span className="max-w-[170px] truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {step.name}
+                        </span>
+                      )}
                       <select
                         value={step.mode}
                         onChange={(e) =>
@@ -1323,11 +1486,11 @@ export function ActivitySimulator({
                         <input
                           type="number"
                           min={1}
-                          max={120}
+                          max={240}
                           value={step.minutes}
                           onChange={(e) =>
                             handleUpdateStep(step.id, {
-                              minutes: Math.max(1, Math.min(120, Number(e.target.value) || 1)),
+                              minutes: Math.max(1, Math.min(240, Number(e.target.value) || 1)),
                             })
                           }
                           className="h-8 w-16 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs text-slate-900 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1568,15 +1731,6 @@ export function ActivitySimulator({
                   className="h-4 w-4 rounded accent-teal-700"
                 />
                 Include paced keystrokes
-              </label>
-              <label className="flex cursor-pointer items-center gap-2.5">
-                <input
-                  type="checkbox"
-                  checked={config.simulateTypos}
-                  onChange={(e) => onConfigChange({ ...config, simulateTypos: e.target.checked })}
-                  className="h-4 w-4 rounded accent-teal-700"
-                />
-                Simulate occasional typos &amp; backspace fixes
               </label>
               <label className="flex cursor-pointer items-center gap-2.5">
                 <input

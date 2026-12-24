@@ -83,35 +83,76 @@ function broadcast(room: RoomState, payload: Record<string, unknown>, excludeId?
   }
 }
 
+const SAFE_HOST_PATTERN = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/;
+const SAFE_IP6_HOST_PATTERN = /^\[[a-fA-F0-9:]+\](:\d{1,5})?$/;
+
+function isValidHostHeader(host: string): boolean {
+  if (!host || host.length > 255) return false;
+  return SAFE_HOST_PATTERN.test(host) || SAFE_IP6_HOST_PATTERN.test(host);
+}
+
+function escapePsSingleQuote(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function sanitizePsComment(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/#>/g, '').replace(/<#/g, '');
+}
+
 function resolveBaseUrl(req: express.Request): string {
-  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
-  const hostHeader = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.headers.host;
-  if (hostHeader) {
-    const proto = protoHeader || (hostHeader.startsWith('localhost') || hostHeader.startsWith('127.0.0.1') ? 'http' : 'https');
+  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim().toLowerCase();
+  const hostHeader = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.headers.host?.trim();
+  if (hostHeader && isValidHostHeader(hostHeader)) {
+    const proto =
+      protoHeader === 'http' || protoHeader === 'https'
+        ? protoHeader
+        : hostHeader.startsWith('localhost') || hostHeader.startsWith('127.0.0.1')
+          ? 'http'
+          : 'https';
     return `${proto}://${hostHeader}`;
   }
   const appUrl = process.env.APP_URL;
   if (appUrl && /^https?:\/\//.test(appUrl)) {
-    return appUrl.replace(/\/$/, '');
+    try {
+      const u = new URL(appUrl);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        return u.origin;
+      }
+    } catch {
+      // Fall through to localhost default
+    }
   }
   return `http://localhost:${PORT}`;
 }
 
 function buildBridgeScript(wsUrl: string, code: string): string {
+  const parsedUrl = new URL(wsUrl);
+  if (parsedUrl.protocol !== 'ws:' && parsedUrl.protocol !== 'wss:') {
+    throw new Error('Bridge URL must use ws:// or wss://');
+  }
+  if (!CODE_PATTERN.test(code)) {
+    throw new Error('Invalid room code');
+  }
+  const safeWsOrigin = parsedUrl.origin;
+  const psWsUrl = escapePsSingleQuote(safeWsOrigin);
+  const psCode = escapePsSingleQuote(code);
+  const commentWsUrl = sanitizePsComment(safeWsOrigin);
+  const commentCode = sanitizePsComment(code);
+
   return `<#
   Joker Windows Local Bridge
   Connects this Windows laptop to your paired phone and web simulator over WebSocket.
   Zero third-party packages required — uses built-in Windows .NET & user32.dll APIs.
 
-  Room Code: ${code}
-  Server:    ${wsUrl}
+  Room Code: ${commentCode}
+  Server:    ${commentWsUrl}
 
   Stop anytime with Ctrl+C inside this PowerShell window.
 #>
 
 param(
-  [string]$ServerUrl = "${wsUrl}",
-  [string]$RoomCode  = "${code}",
+  [string]$ServerUrl = '${psWsUrl}',
+  [string]$RoomCode  = '${psCode}',
   [switch]$AllowRemoteScripts
 )
 
@@ -201,7 +242,8 @@ function Invoke-KeyCombo {
   if ($sendMap.ContainsKey($KeyName)) {
     [System.Windows.Forms.SendKeys]::SendWait($prefix + $sendMap[$KeyName])
   } elseif ($KeyName.Length -eq 1) {
-    [System.Windows.Forms.SendKeys]::SendWait($prefix + $KeyName.ToLower())
+    $escapedKey = [regex]::Replace($KeyName.ToLower(), '([+^%~(){}\[\]])', '{$1}')
+    [System.Windows.Forms.SendKeys]::SendWait($prefix + $escapedKey)
   }
 }
 
@@ -231,12 +273,28 @@ try {
       Write-Host ("[{0}] Connected! Ready for unattended phone & web controls." -f (Get-Date -Format "HH:mm:ss")) -ForegroundColor Green
 
       while ($ws.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-        $result = $ws.ReceiveAsync($segment, $ct).GetAwaiter().GetResult()
-        if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
-          break
+        $ms = New-Object System.IO.MemoryStream
+        $closed = $false
+        $tooLarge = $false
+        try {
+          do {
+            $result = $ws.ReceiveAsync($segment, $ct).GetAwaiter().GetResult()
+            if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
+              $closed = $true
+              break
+            }
+            if ($ms.Length + $result.Count -gt 65536) {
+              $tooLarge = $true
+            } elseif ($result.Count -gt 0) {
+              $ms.Write($buffer, 0, $result.Count)
+            }
+          } while (-not $result.EndOfMessage)
+          if ($closed) { break }
+          if ($tooLarge) { continue }
+          $json = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+        } finally {
+          $ms.Dispose()
         }
-
-        $json = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $result.Count)
         try {
           $msg = $json | ConvertFrom-Json
           switch ($msg.type) {
@@ -294,7 +352,7 @@ try {
             }
             "key:text" {
               if ($msg.text) {
-                $escaped = [regex]::Replace([string]$msg.text, '([+^%~(){}\\[\\]])', '{$1}')
+                $escaped = [regex]::Replace([string]$msg.text, '([+^%~(){}\[\]])', '{$1}')
                 [System.Windows.Forms.SendKeys]::SendWait($escaped)
               }
             }
@@ -345,6 +403,7 @@ setInterval(() => {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
@@ -405,7 +464,13 @@ async function startServer() {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
+    } catch {
+      socket.destroy();
+      return;
+    }
     if (reqUrl.pathname === '/ws') {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
@@ -416,7 +481,13 @@ async function startServer() {
   });
 
   wss.on('connection', (ws, req) => {
-    const parsed = new URL(req.url || '/ws', `http://localhost:${PORT}`);
+    let parsed: URL;
+    try {
+      parsed = new URL(req.url || '/ws', `http://localhost:${PORT}`);
+    } catch {
+      ws.close(1008, 'Malformed URL');
+      return;
+    }
     const code = (parsed.searchParams.get('code') || '').toUpperCase().trim();
     const roleParam = (parsed.searchParams.get('role') || 'laptop').toLowerCase();
     const role: ClientRole =

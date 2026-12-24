@@ -60,21 +60,47 @@ export function buildRemoteShareUrl(code: string, customRelayUrl = ''): string {
   return url.toString();
 }
 
+const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,10}$/;
+
+function escapePsSingleQuote(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function sanitizePsComment(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/#>/g, '').replace(/<#/g, '');
+}
+
 export function buildWindowsBridgeScript(wsUrl: string, code: string): string {
+  let safeWsOrigin = 'ws://localhost:3000';
+  try {
+    const parsed = new URL(normalizeRelayWsUrl(wsUrl) || wsUrl);
+    if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+      safeWsOrigin = parsed.origin;
+    }
+  } catch {
+    safeWsOrigin = 'ws://localhost:3000';
+  }
+  const normalizedCode = code.toUpperCase().trim();
+  const safeCode = ROOM_CODE_PATTERN.test(normalizedCode) ? normalizedCode : 'INVALID';
+  const psWsUrl = escapePsSingleQuote(safeWsOrigin);
+  const psCode = escapePsSingleQuote(safeCode);
+  const commentWsUrl = sanitizePsComment(safeWsOrigin);
+  const commentCode = sanitizePsComment(safeCode);
+
   return `<#
   Joker Windows Local Bridge
   Connects this Windows laptop to your paired phone and web simulator over WebSocket.
   Zero third-party packages required — uses built-in Windows .NET & user32.dll APIs.
 
-  Room Code: ${code}
-  Server:    ${wsUrl}
+  Room Code: ${commentCode}
+  Server:    ${commentWsUrl}
 
   Stop anytime with Ctrl+C inside this PowerShell window.
 #>
 
 param(
-  [string]$ServerUrl = "${wsUrl}",
-  [string]$RoomCode  = "${code}",
+  [string]$ServerUrl = '${psWsUrl}',
+  [string]$RoomCode  = '${psCode}',
   [switch]$AllowRemoteScripts
 )
 
@@ -163,7 +189,8 @@ function Invoke-KeyCombo {
   if ($sendMap.ContainsKey($KeyName)) {
     [System.Windows.Forms.SendKeys]::SendWait($prefix + $sendMap[$KeyName])
   } elseif ($KeyName.Length -eq 1) {
-    [System.Windows.Forms.SendKeys]::SendWait($prefix + $KeyName.ToLower())
+    $escapedKey = [regex]::Replace($KeyName.ToLower(), '([+^%~(){}\[\]])', '{$1}')
+    [System.Windows.Forms.SendKeys]::SendWait($prefix + $escapedKey)
   }
 }
 
@@ -193,12 +220,28 @@ try {
       Write-Host ("[{0}] Connected! Ready for unattended phone & web controls." -f (Get-Date -Format "HH:mm:ss")) -ForegroundColor Green
 
       while ($ws.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-        $result = $ws.ReceiveAsync($segment, $ct).GetAwaiter().GetResult()
-        if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
-          break
+        $ms = New-Object System.IO.MemoryStream
+        $closed = $false
+        $tooLarge = $false
+        try {
+          do {
+            $result = $ws.ReceiveAsync($segment, $ct).GetAwaiter().GetResult()
+            if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
+              $closed = $true
+              break
+            }
+            if ($ms.Length + $result.Count -gt 65536) {
+              $tooLarge = $true
+            } elseif ($result.Count -gt 0) {
+              $ms.Write($buffer, 0, $result.Count)
+            }
+          } while (-not $result.EndOfMessage)
+          if ($closed) { break }
+          if ($tooLarge) { continue }
+          $json = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+        } finally {
+          $ms.Dispose()
         }
-
-        $json = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $result.Count)
         try {
           $msg = $json | ConvertFrom-Json
           switch ($msg.type) {
@@ -256,7 +299,7 @@ try {
             }
             "key:text" {
               if ($msg.text) {
-                $escaped = [regex]::Replace([string]$msg.text, '([+^%~(){}\\[\\]])', '{$1}')
+                $escaped = [regex]::Replace([string]$msg.text, '([+^%~(){}\[\]])', '{$1}')
                 [System.Windows.Forms.SendKeys]::SendWait($escaped)
               }
             }

@@ -95,19 +95,37 @@ export function PhoneRemote({
   const scrollPointerRef = useRef<{ id: number; lastY: number } | null>(null);
   const pendingDeltaRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const throttleTimerRef = useRef<number | null>(null);
+  const sendTextTimerRef = useRef<number | null>(null);
   const prevDraftRef = useRef('');
+  const dragLockedRef = useRef(dragLocked);
+  const onSendRef = useRef(onSend);
+
+  useEffect(() => {
+    dragLockedRef.current = dragLocked;
+  }, [dragLocked]);
+
+  useEffect(() => {
+    onSendRef.current = onSend;
+  }, [onSend]);
 
   useEffect(() => {
     return () => {
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      if (sendTextTimerRef.current !== null) {
+        window.clearTimeout(sendTextTimerRef.current);
+        sendTextTimerRef.current = null;
+      }
       if (wakeLockRef.current) {
         wakeLockRef.current.release().catch(() => {});
         wakeLockRef.current = null;
       }
-      if (dragLocked) {
-        onSend({ type: 'mouse:click', button: 'left', state: 'up' });
+      if (dragLockedRef.current) {
+        onSendRef.current({ type: 'mouse:click', button: 'left', state: 'up' });
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const vibrate = (ms = 10) => {
@@ -301,18 +319,23 @@ export function PhoneRemote({
     e.preventDefault();
     if (!textDraft) return;
     if (!liveTyping) {
+      if (sendTextTimerRef.current !== null) {
+        window.clearTimeout(sendTextTimerRef.current);
+        sendTextTimerRef.current = null;
+      }
       const payload = textDraft;
       setLastFeedback(`Typing ${payload.length} chars one-by-one...`);
       let idx = 0;
       const sendNextChar = () => {
         if (idx >= payload.length) {
+          sendTextTimerRef.current = null;
           setLastFeedback(`Typed ${payload.length} chars`);
           return;
         }
         const ch = payload[idx++];
-        onSend({ type: 'key:text', text: ch });
+        onSendRef.current({ type: 'key:text', text: ch });
         const delay = ch === ' ' ? 140 + Math.random() * 120 : 65 + Math.random() * 95;
-        window.setTimeout(sendNextChar, delay);
+        sendTextTimerRef.current = window.setTimeout(sendNextChar, delay);
       };
       sendNextChar();
     }

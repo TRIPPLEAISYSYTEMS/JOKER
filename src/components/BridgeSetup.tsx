@@ -22,7 +22,7 @@ export function BridgeSetup({
   onOpenPair,
 }: BridgeSetupProps) {
   const [copiedCmd, setCopiedCmd] = useState(false);
-  const [allowRemoteScripts, setAllowRemoteScripts] = useState(true);
+  const [allowRemoteScripts, setAllowRemoteScripts] = useState(false);
   const [relayDraft, setRelayDraft] = useState(relayUrl);
   const [savedRelay, setSavedRelay] = useState(false);
 
@@ -246,7 +246,7 @@ export function BridgeSetup({
           Standard web apps and PWAs cannot access Android&apos;s Bluetooth HID profile, so this repository also includes a full native Android Kotlin project at <code className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-900 dark:bg-slate-900 dark:text-teal-300">android-hid-app/</code> built on <code className="font-mono text-[11px]">BluetoothHidDevice</code> (Android 9+).
         </p>
         <p className="mt-1.5">
-          Push to GitHub and run the <strong>Build Joker Bluetooth HID APK</strong> workflow in the <strong>Actions</strong> tab to download your ready-to-install <code className="font-mono text-[11px]">app-debug.apk</code> — it pairs straight to your laptop over Bluetooth with character-by-character typing, typo fixes, live Excel edits, new rows, and PowerShell runners.
+          Push to GitHub and run the <strong>Build Joker Bluetooth HID APK</strong> workflow in the <strong>Actions</strong> tab to download your ready-to-install <code className="font-mono text-[11px]">app-debug.apk</code> — it pairs straight to your laptop over Bluetooth with clean zero-typo character-by-character typing, live Excel edits, new rows, and PowerShell runners.
         </p>
       </div>
     </div>
