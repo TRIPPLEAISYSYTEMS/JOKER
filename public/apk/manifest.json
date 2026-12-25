@@ -3,7 +3,7 @@
   "versionName": "1.0.0",
   "minAndroidApi": 28,
   "publishedAt": "2026-12-25",
-  "apkUrl": "https://github.com/tripple-ai-systems/joker-bt/releases/latest",
+  "apkUrl": "https://github.com/TRIPPLEAISYSYTEMS/JOKER/releases/latest",
   "sha256": "",
   "notes": "APK-first release with pure-terminal guardrails, background foreground service, tap-to-drop shuffling card deck overlay, typo & mixed-case jumble ratios, and GitHub Pages online updates and add-ons."
 }

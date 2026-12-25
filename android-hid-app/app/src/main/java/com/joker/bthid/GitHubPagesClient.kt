@@ -24,7 +24,7 @@ object GitHubPagesClient {
 
     private const val PREFS_NAME = "joker_bt_prefs"
     private const val KEY_PAGES_URL = "github_pages_base_url_v1"
-    const val DEFAULT_BASE_URL = "https://tripple-ai-systems.github.io/joker-bt"
+    const val DEFAULT_BASE_URL = "https://trippleaisysytems.github.io/JOKER"
 
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 8_000

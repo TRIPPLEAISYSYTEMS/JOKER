@@ -61,7 +61,7 @@ export default function App() {
   const hubUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname.replace(/\/$/, '')}`
-      : 'https://tripple-ai-systems.github.io/joker-bt';
+      : 'https://trippleaisysytems.github.io/JOKER';
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
