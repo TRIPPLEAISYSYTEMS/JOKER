@@ -116,6 +116,20 @@ class MainActivity : AppCompatActivity() {
     private var deckWallpaperEnabled: Boolean = true
     private var deckWallpaperPreview: Boolean = false
     private var deckDismissedForRun: Boolean = false
+    private var deckIdleTimeoutSec: Int = 10
+    private var deckIdleActive: Boolean = false
+    private var isActivityResumed: Boolean = false
+    private var lastUserInteractionMs: Long = System.currentTimeMillis()
+    private val deckIdleHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val deckIdleRunnable = Runnable {
+        if (isActivityResumed && deckWallpaperEnabled && !deckIdleActive &&
+            deckWallpaperView?.isShowingOrFalling() != true
+        ) {
+            deckIdleActive = true
+            deckDismissedForRun = false
+            syncDeckWallpaperState()
+        }
+    }
     private var keepScreenAwake: Boolean = true
     private var askSafeTargetCheck: Boolean = true
     private var lastStatusMessage: String = "Initializing Bluetooth..."
@@ -393,6 +407,7 @@ class MainActivity : AppCompatActivity() {
         isDarkMode = prefs.getBoolean("dark_mode", true)
         accentTheme = AccentTheme.fromId(prefs.getString("accent_theme", AccentTheme.JOKER.id))
         deckWallpaperEnabled = prefs.getBoolean("deck_wallpaper_enabled", true)
+        deckIdleTimeoutSec = prefs.getInt("deck_idle_timeout_sec", 10).coerceIn(5, 600)
         keepScreenAwake = prefs.getBoolean("keep_screen_awake", true)
         askSafeTargetCheck = prefs.getBoolean("ask_safe_target", true)
         typingWpm = prefs.getInt("default_wpm", 48).coerceIn(22, 110)
@@ -460,6 +475,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         if (!batteryReceiverRegistered) {
             try {
                 registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -474,9 +490,13 @@ class MainActivity : AppCompatActivity() {
         updateTopTelemetry()
         updateHeaderBtBadge()
         if (activeTab == AppTab.SETTINGS) refreshPairedDevicesUi()
+        resetDeckIdleTimer()
     }
 
     override fun onPause() {
+        isActivityResumed = false
+        cancelDeckIdleTimer()
+        deckIdleActive = false
         if (batteryReceiverRegistered) {
             try {
                 unregisterReceiver(batteryReceiver)
@@ -488,7 +508,35 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null) {
+            lastUserInteractionMs = System.currentTimeMillis()
+            val action = ev.actionMasked
+            if (deckWallpaperView?.isShowingOrFalling() != true &&
+                (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)
+            ) {
+                resetDeckIdleTimer()
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun resetDeckIdleTimer() {
+        deckIdleHandler.removeCallbacks(deckIdleRunnable)
+        lastUserInteractionMs = System.currentTimeMillis()
+        if (isActivityResumed && deckWallpaperEnabled && !deckWallpaperPreview &&
+            deckWallpaperView?.isShowingOrFalling() != true
+        ) {
+            deckIdleHandler.postDelayed(deckIdleRunnable, deckIdleTimeoutSec.coerceIn(5, 600) * 1000L)
+        }
+    }
+
+    private fun cancelDeckIdleTimer() {
+        deckIdleHandler.removeCallbacks(deckIdleRunnable)
+    }
+
     override fun onDestroy() {
+        cancelDeckIdleTimer()
         ErrorLogger.setListener(null)
         // Do NOT cancel JokerHidService's running workflow — let Joker keep running in the background!
         hidService?.setRunStateListener(null)
@@ -656,6 +704,8 @@ class MainActivity : AppCompatActivity() {
         activeQueueIndex = -1
         deckDismissedForRun = false
         deckWallpaperPreview = false
+        deckIdleActive = false
+        resetDeckIdleTimer()
         lastSimStatus = "Stopped — all Bluetooth input halted."
         lastQueueStatus = "Queue stopped."
         lastReplayStatus = "Stopped."
@@ -701,12 +751,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncDeckWallpaperState() {
-        val running = hidService?.isWorkflowRunning() == true
         val paused = hidService?.isPaused() == true
-        val shouldShow = deckWallpaperEnabled && ((running && !deckDismissedForRun) || deckWallpaperPreview)
+        val running = hidService?.isWorkflowRunning() == true
+        val shouldShow = deckWallpaperEnabled && (deckWallpaperPreview || (deckIdleActive && !deckDismissedForRun))
         deckWallpaperView?.setActiveState(
             active = shouldShow,
-            paused = paused && !deckWallpaperPreview,
+            paused = paused && running && !deckWallpaperPreview && !deckIdleActive,
             dark = isDarkMode
         )
     }
@@ -1130,9 +1180,17 @@ class MainActivity : AppCompatActivity() {
             alpha = 0f
             isClickable = true
             isFocusable = true
+            onDismissStarted = {
+                deckDismissedForRun = true
+                deckWallpaperPreview = false
+                deckIdleActive = false
+                resetDeckIdleTimer()
+            }
             onTapDismiss = {
                 deckDismissedForRun = true
                 deckWallpaperPreview = false
+                deckIdleActive = false
+                resetDeckIdleTimer()
                 syncDeckWallpaperState()
             }
         }
@@ -1740,6 +1798,8 @@ class MainActivity : AppCompatActivity() {
         }
         confirmSafeTargetAndRun(item.title, isContinuousSingleRun = false) { completionCfg, _ ->
             deckDismissedForRun = false
+            deckIdleActive = false
+            resetDeckIdleTimer()
             svc.startCatalogAction(
                 title = item.title,
                 payload = effectivePayload,
@@ -1764,6 +1824,8 @@ class MainActivity : AppCompatActivity() {
         }
         confirmSafeTargetAndRun(title, isContinuousSingleRun = false) { completionCfg, _ ->
             deckDismissedForRun = false
+            deckIdleActive = false
+            resetDeckIdleTimer()
             svc.startScriptReplay(
                 title = title,
                 resolvedCode = resolvedCode,
@@ -1807,6 +1869,8 @@ class MainActivity : AppCompatActivity() {
                 workHoursEnabled = simWorkHours
             )
             deckDismissedForRun = false
+            deckIdleActive = false
+            resetDeckIdleTimer()
             pauseBtnRef?.text = "Pause"
             svc.startSingleWorkflow(wf.name, cfg, completionCfg)
             startWorkflowTimer()
@@ -2671,6 +2735,8 @@ class MainActivity : AppCompatActivity() {
         }
         confirmSafeTargetAndRun(label, isContinuousSingleRun = false) { completionCfg, _ ->
             deckDismissedForRun = false
+            deckIdleActive = false
+            resetDeckIdleTimer()
             queueRunning = true
             activeQueueIndex = 0
             activeQueueRound = 1
@@ -2817,6 +2883,8 @@ class MainActivity : AppCompatActivity() {
                 replayProgressBar?.progress = 0
                 val isScriptFile = file.sourceType == "script"
                 deckDismissedForRun = false
+                deckIdleActive = false
+                resetDeckIdleTimer()
                 svc.startFileReplay(
                     rows = rows,
                     columnMode = replayColumnMode,
@@ -3723,13 +3791,19 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(12), 0, 0)
         }
         val wpCb = CheckBox(this).apply {
-            text = "Shuffling card-deck wallpaper while running"
+            text = "Shuffling card-deck screensaver"
             textSize = 12f
             isChecked = deckWallpaperEnabled
             setTextColor(p.text)
             setOnCheckedChangeListener { _, checked ->
                 deckWallpaperEnabled = checked
-                if (!checked) deckWallpaperPreview = false
+                if (!checked) {
+                    deckWallpaperPreview = false
+                    deckIdleActive = false
+                    cancelDeckIdleTimer()
+                } else {
+                    resetDeckIdleTimer()
+                }
                 prefs.edit().putBoolean("deck_wallpaper_enabled", checked).apply()
                 syncDeckWallpaperState()
             }
@@ -3749,6 +3823,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 deckDismissedForRun = false
                 deckWallpaperPreview = !deckWallpaperPreview
+                if (deckWallpaperPreview) {
+                    cancelDeckIdleTimer()
+                } else {
+                    deckIdleActive = false
+                    resetDeckIdleTimer()
+                }
                 syncDeckWallpaperState()
                 renderActiveTab()
             }.apply {
@@ -3759,6 +3839,48 @@ class MainActivity : AppCompatActivity() {
             }
         )
         themeCard.addView(wpRow)
+
+        val idleLabel = TextView(this).apply {
+            val formatted = if (deckIdleTimeoutSec >= 60) "${deckIdleTimeoutSec / 60}m" else "${deckIdleTimeoutSec}s"
+            text = "Idle time before screensaver appears: $formatted (tap screen to drop & reset)"
+            textSize = 11f
+            setTextColor(p.muted)
+            setPadding(dp(2), dp(8), dp(2), dp(4))
+        }
+        themeCard.addView(idleLabel)
+
+        val idleScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val idleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val idleOptions = listOf(5 to "5s", 10 to "10s", 20 to "20s", 30 to "30s", 60 to "60s", 120 to "2m", 300 to "5m")
+        for ((sec, label) in idleOptions) {
+            val selected = deckIdleTimeoutSec == sec
+            idleRow.addView(
+                makeBtn(
+                    label,
+                    if (selected) p.accent else p.surface,
+                    if (selected) Color.WHITE else p.text,
+                    if (selected) p.accent else p.border,
+                    14f
+                ) {
+                    deckIdleTimeoutSec = sec
+                    prefs.edit().putInt("deck_idle_timeout_sec", sec).apply()
+                    deckIdleActive = false
+                    resetDeckIdleTimer()
+                    syncDeckWallpaperState()
+                    renderActiveTab()
+                }.apply {
+                    minHeight = dp(34)
+                    minimumHeight = dp(34)
+                    textSize = 11.5f
+                    setPadding(dp(12), dp(4), dp(12), dp(4))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(6)
+                }
+            )
+        }
+        idleScroll.addView(idleRow)
+        themeCard.addView(idleScroll)
         parent.addView(themeCard, cardMargin())
 
         // --- B. Preferred Workflows Editor ---
