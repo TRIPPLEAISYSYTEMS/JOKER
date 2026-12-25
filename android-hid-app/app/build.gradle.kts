@@ -3,6 +3,21 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciVersionCode = (System.getenv("JOKER_VERSION_CODE")
+    ?: project.findProperty("jokerVersionCode")?.toString())?.toIntOrNull()
+val ciVersionName = (System.getenv("JOKER_VERSION_NAME")
+    ?: project.findProperty("jokerVersionName")?.toString())?.takeIf { it.isNotBlank() }
+
+val customStorePath = System.getenv("JOKER_KEYSTORE_PATH")
+val customStorePass = System.getenv("JOKER_KEYSTORE_PASSWORD")
+val customKeyAlias = System.getenv("JOKER_KEY_ALIAS")
+val customKeyPass = System.getenv("JOKER_KEY_PASSWORD")
+val hasCustomSigning = !customStorePath.isNullOrBlank() &&
+    !customStorePass.isNullOrBlank() &&
+    !customKeyAlias.isNullOrBlank() &&
+    !customKeyPass.isNullOrBlank() &&
+    file(customStorePath).exists()
+
 android {
     namespace = "com.joker.bthid"
     compileSdk = 35
@@ -11,13 +26,32 @@ android {
         applicationId = "com.joker.bthid"
         minSdk = 28 // BluetoothHidDevice requires Android 9 (API 28) or higher
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (ciVersionCode ?: 2).coerceAtLeast(1)
+        versionName = ciVersionName ?: "1.0.1"
+    }
+
+    if (hasCustomSigning) {
+        signingConfigs {
+            create("stable") {
+                storeFile = file(customStorePath!!)
+                storePassword = customStorePass
+                keyAlias = customKeyAlias
+                keyPassword = customKeyPass
+            }
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            if (hasCustomSigning) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (hasCustomSigning) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
