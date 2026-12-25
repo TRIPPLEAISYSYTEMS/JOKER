@@ -1,0 +1,43 @@
+{
+  "id": "terminal-pulse-pack",
+  "name": "Terminal Pulse Pack",
+  "version": "1.0.0",
+  "category": "terminal",
+  "description": "Pure in-memory PowerShell and CMD heartbeat loops with timestamps and loopback checks. Zero personal data or disk access.",
+  "author": "Joker",
+  "items": [
+    {
+      "id": "ps-latency-wave",
+      "title": "Latency Wave Ticker",
+      "type": "script",
+      "language": "powershell",
+      "summary": "Prints synthetic latency and queue depth metrics in memory.",
+      "repeatCount": 1,
+      "durationMinutes": 5,
+      "pressEnter": true,
+      "payload": "1..8 | ForEach-Object { $ms = Get-Random -Minimum 6 -Maximum 39; $q = Get-Random -Minimum 1 -Maximum 12; Write-Host \"[WAVE $_ $(Get-Date -Format 'HH:mm:ss')] latency=${ms}ms depth=$q\" -ForegroundColor Cyan; Start-Sleep -Seconds 3 }"
+    },
+    {
+      "id": "cmd-loopback-beat",
+      "title": "CMD Loopback Heartbeat",
+      "type": "script",
+      "language": "cmd",
+      "summary": "Simple local loopback check with console color pulse.",
+      "repeatCount": 1,
+      "durationMinutes": 4,
+      "pressEnter": true,
+      "payload": "color 0A\nfor /L %%N in (1,1,4) do (echo [BEAT %%N/4] %TIME% & ping -n 1 127.0.0.1 >nul & timeout /t 4 /nobreak >nul)\ncolor 07"
+    },
+    {
+      "id": "ps-batch-summary",
+      "title": "Synthetic Batch Summary",
+      "type": "catalog",
+      "language": "powershell",
+      "summary": "One-liner emitting randomized batch pass counts.",
+      "repeatCount": 2,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "Write-Host \"[BATCH $(Get-Date -Format 'HH:mm:ss')] ok=$(Get-Random -Minimum 42 -Maximum 50)/50\" -ForegroundColor Green"
+    }
+  ]
+}

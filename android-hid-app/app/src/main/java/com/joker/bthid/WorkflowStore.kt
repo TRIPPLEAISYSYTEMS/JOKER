@@ -17,9 +17,12 @@ object WorkflowStore {
         val durationMinutes: Int = 0, // 0 = forever, -1 = random 25-45m
         val typingWpm: Int = 48,
         val simulateTypos: Boolean = false,
+        val typoRatioPct: Int = 4,
+        val caseJumbleEnabled: Boolean = false,
+        val caseJumbleRatioPct: Int = 8,
         val scrollBack: Boolean = true,
         val deadZoneResting: Boolean = true,
-        val safeShortcuts: Boolean = true,
+        val safeShortcuts: Boolean = false,
         val workHoursEnabled: Boolean = false
     ) {
         fun modeLabel(): String = when (mode) {
@@ -49,7 +52,10 @@ object WorkflowStore {
                 intervalMaxSec = intervalMaxSec,
                 durationMinutes = durationMinutes,
                 typingWpm = typingWpm,
-                simulateTypos = false,
+                simulateTypos = simulateTypos,
+                typoRatioPct = typoRatioPct.coerceIn(0, 30),
+                caseJumbleEnabled = caseJumbleEnabled,
+                caseJumbleRatioPct = caseJumbleRatioPct.coerceIn(0, 40),
                 scrollBack = scrollBack,
                 allowDeadZoneResting = deadZoneResting,
                 allowSafeShortcuts = safeShortcuts,
@@ -93,9 +99,12 @@ object WorkflowStore {
         val intervalMinSec: Int = 6,
         val intervalMaxSec: Int = 18,
         val simulateTypos: Boolean = false,
+        val typoRatioPct: Int = 4,
+        val caseJumbleEnabled: Boolean = false,
+        val caseJumbleRatioPct: Int = 8,
         val scrollBack: Boolean = true,
         val deadZoneResting: Boolean = true,
-        val safeShortcuts: Boolean = true,
+        val safeShortcuts: Boolean = false,
         val itemType: String = "workflow", // "workflow" | "catalog" | "script"
         val payload: String = "",
         val catalogCategory: String = "",
@@ -137,7 +146,10 @@ object WorkflowStore {
                 intervalMaxSec = intervalMaxSec,
                 durationMinutes = durationMinutes.coerceAtLeast(1),
                 typingWpm = typingWpm,
-                simulateTypos = false,
+                simulateTypos = simulateTypos,
+                typoRatioPct = typoRatioPct.coerceIn(0, 30),
+                caseJumbleEnabled = caseJumbleEnabled,
+                caseJumbleRatioPct = caseJumbleRatioPct.coerceIn(0, 40),
                 scrollBack = scrollBack,
                 allowDeadZoneResting = deadZoneResting,
                 allowSafeShortcuts = safeShortcuts,
@@ -275,7 +287,10 @@ object WorkflowStore {
             typingWpm = wf.typingWpm,
             intervalMinSec = wf.intervalMinSec,
             intervalMaxSec = wf.intervalMaxSec,
-            simulateTypos = false,
+            simulateTypos = wf.simulateTypos,
+            typoRatioPct = wf.typoRatioPct.coerceIn(0, 30),
+            caseJumbleEnabled = wf.caseJumbleEnabled,
+            caseJumbleRatioPct = wf.caseJumbleRatioPct.coerceIn(0, 40),
             scrollBack = wf.scrollBack,
             deadZoneResting = wf.deadZoneResting,
             safeShortcuts = wf.safeShortcuts,
@@ -379,10 +394,13 @@ object WorkflowStore {
                         intervalMaxSec = maxInterval,
                         durationMinutes = o.optInt("durationMinutes", 0),
                         typingWpm = o.optInt("typingWpm", 48).coerceIn(22, 110),
-                        simulateTypos = false,
+                        simulateTypos = o.optBoolean("simulateTypos", false),
+                        typoRatioPct = o.optInt("typoRatioPct", 4).coerceIn(0, 30),
+                        caseJumbleEnabled = o.optBoolean("caseJumbleEnabled", false),
+                        caseJumbleRatioPct = o.optInt("caseJumbleRatioPct", 8).coerceIn(0, 40),
                         scrollBack = o.optBoolean("scrollBack", true),
                         deadZoneResting = o.optBoolean("deadZoneResting", true),
-                        safeShortcuts = o.optBoolean("safeShortcuts", true),
+                        safeShortcuts = o.optBoolean("safeShortcuts", false),
                         workHoursEnabled = o.optBoolean("workHoursEnabled", false)
                     )
                 )
@@ -406,6 +424,9 @@ object WorkflowStore {
             o.put("durationMinutes", wf.durationMinutes)
             o.put("typingWpm", wf.typingWpm)
             o.put("simulateTypos", wf.simulateTypos)
+            o.put("typoRatioPct", wf.typoRatioPct.coerceIn(0, 30))
+            o.put("caseJumbleEnabled", wf.caseJumbleEnabled)
+            o.put("caseJumbleRatioPct", wf.caseJumbleRatioPct.coerceIn(0, 40))
             o.put("scrollBack", wf.scrollBack)
             o.put("deadZoneResting", wf.deadZoneResting)
             o.put("safeShortcuts", wf.safeShortcuts)
@@ -464,10 +485,13 @@ object WorkflowStore {
                         typingWpm = o.optInt("typingWpm", 48).coerceIn(22, 110),
                         intervalMinSec = minInterval,
                         intervalMaxSec = maxInterval,
-                        simulateTypos = false,
+                        simulateTypos = o.optBoolean("simulateTypos", false),
+                        typoRatioPct = o.optInt("typoRatioPct", 4).coerceIn(0, 30),
+                        caseJumbleEnabled = o.optBoolean("caseJumbleEnabled", false),
+                        caseJumbleRatioPct = o.optInt("caseJumbleRatioPct", 8).coerceIn(0, 40),
                         scrollBack = o.optBoolean("scrollBack", true),
                         deadZoneResting = o.optBoolean("deadZoneResting", true),
-                        safeShortcuts = o.optBoolean("safeShortcuts", true),
+                        safeShortcuts = o.optBoolean("safeShortcuts", false),
                         itemType = o.optString("itemType", "workflow"),
                         payload = o.optString("payload", ""),
                         catalogCategory = o.optString("catalogCategory", ""),
@@ -497,6 +521,9 @@ object WorkflowStore {
             o.put("intervalMinSec", q.intervalMinSec)
             o.put("intervalMaxSec", q.intervalMaxSec)
             o.put("simulateTypos", q.simulateTypos)
+            o.put("typoRatioPct", q.typoRatioPct.coerceIn(0, 30))
+            o.put("caseJumbleEnabled", q.caseJumbleEnabled)
+            o.put("caseJumbleRatioPct", q.caseJumbleRatioPct.coerceIn(0, 40))
             o.put("scrollBack", q.scrollBack)
             o.put("deadZoneResting", q.deadZoneResting)
             o.put("safeShortcuts", q.safeShortcuts)

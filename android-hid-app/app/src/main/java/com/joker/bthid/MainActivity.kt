@@ -58,6 +58,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 class MainActivity : AppCompatActivity() {
 
@@ -106,7 +107,6 @@ class MainActivity : AppCompatActivity() {
 
     private var hidService: JokerHidService? = null
     private var bound = false
-    private var workflowJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     // App chrome & theme state
@@ -115,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     private var accentTheme: AccentTheme = AccentTheme.JOKER
     private var deckWallpaperEnabled: Boolean = true
     private var deckWallpaperPreview: Boolean = false
+    private var deckDismissedForRun: Boolean = false
     private var keepScreenAwake: Boolean = true
     private var askSafeTargetCheck: Boolean = true
     private var lastStatusMessage: String = "Initializing Bluetooth..."
@@ -147,10 +148,13 @@ class MainActivity : AppCompatActivity() {
     private var simDurationMin: Int = 0
     private var simScrollBack: Boolean = true
     private var simDeadZoneResting: Boolean = true
-    private var simSafeShortcuts: Boolean = true
+    private var simSafeShortcuts: Boolean = false
     private var simWorkHours: Boolean = false
     private var typingWpm: Int = 48
     private var simulateTypos: Boolean = false
+    private var typoRatioPct: Int = 4
+    private var caseJumbleEnabled: Boolean = false
+    private var caseJumbleRatioPct: Int = 8
     private var lastSimStatus: String = "Ready — tap a workflow and hit Start."
 
     // Timer & battery
@@ -223,7 +227,16 @@ class MainActivity : AppCompatActivity() {
     private var navLabels: MutableMap<AppTab, TextView> = HashMap()
     private var navIndicators: MutableMap<AppTab, View> = HashMap()
     private var rootScroll: ScrollView? = null
+    private var lastRenderedViewKey: String = ""
     private var deckWallpaperView: DeckShuffleWallpaperView? = null
+
+    // Online GitHub Pages updates & add-ons state
+    private var updateCheckBusy: Boolean = false
+    private var lastUpdateResult: GitHubPagesClient.UpdateResult? = null
+    private var lastUpdateStatusText: String = "Tap Check Updates to connect to GitHub Pages over HTTPS."
+    private var addonCatalogBusy: Boolean = false
+    private var remoteAddons: List<GitHubPagesClient.AddonSummary> = emptyList()
+    private var lastAddonStatusText: String = "Browse pure-terminal add-on packs hosted on GitHub Pages."
 
     private val prefs by lazy { getSharedPreferences("joker_bt_prefs", Context.MODE_PRIVATE) }
 
@@ -282,8 +295,61 @@ class MainActivity : AppCompatActivity() {
                     diagnosticsView?.text = logText
                 }
             }
+            hidService?.setRunStateListener { snap ->
+                runOnUiThread {
+                    val idxChanged = snap.activeQueueIndex != activeQueueIndex || snap.activeQueueRound != activeQueueRound
+                    val runChanged = snap.queueRunning != queueRunning
+                    queueRunning = snap.queueRunning
+                    activeQueueIndex = snap.activeQueueIndex
+                    activeQueueRound = snap.activeQueueRound
+                    workflowStartMs = snap.workflowStartMs
+                    when (snap.kind) {
+                        "single" -> {
+                            lastSimStatus = snap.statusText
+                            simStatusView?.text = snap.statusText
+                        }
+                        "queue" -> {
+                            lastQueueStatus = snap.statusText
+                            queueStatusView?.text = snap.statusText
+                        }
+                        "catalog" -> {
+                            lastSimStatus = snap.statusText
+                            lastScriptStatus = snap.statusText
+                            simStatusView?.text = snap.statusText
+                            scriptStatusView?.text = snap.statusText
+                        }
+                        "script" -> {
+                            lastSimStatus = snap.statusText
+                            lastScriptStatus = snap.statusText
+                            simStatusView?.text = snap.statusText
+                            scriptStatusView?.text = snap.statusText
+                        }
+                        "replay" -> {
+                            lastReplayStatus = snap.statusText
+                            replayStatusView?.text = snap.statusText
+                            Regex("(\\d+)%").find(snap.statusText)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { pct ->
+                                replayProgressPct = pct
+                                replayProgressBar?.progress = pct
+                            }
+                            if (snap.statusText.startsWith("Done!")) {
+                                replayProgressPct = 100
+                                replayProgressBar?.progress = 100
+                            }
+                        }
+                    }
+                    pauseBtnRef?.text = if (snap.paused) "Resume" else "Pause"
+                    if (snap.running && timerJob?.isActive != true) {
+                        startWorkflowTimer()
+                    }
+                    if ((idxChanged || runChanged) && activeTab == AppTab.HOME && homeSubTab == "queue") {
+                        renderActiveTab()
+                    }
+                    updateTopTelemetry()
+                }
+            }
             hidService?.ensureHidInitialized()
             updateHeaderBtBadge()
+            updateTopTelemetry()
             if (activeTab == AppTab.SETTINGS) refreshPairedDevicesUi()
         }
 
@@ -333,10 +399,13 @@ class MainActivity : AppCompatActivity() {
         simIntervalMin = prefs.getInt("default_int_min", 6)
         simIntervalMax = prefs.getInt("default_int_max", 18)
         simDurationMin = prefs.getInt("default_duration", 0)
-        simulateTypos = false
+        simulateTypos = prefs.getBoolean("default_typos", false)
+        typoRatioPct = prefs.getInt("default_typo_ratio", 4).coerceIn(0, 30)
+        caseJumbleEnabled = prefs.getBoolean("default_case_jumble", false)
+        caseJumbleRatioPct = prefs.getInt("default_case_jumble_ratio", 8).coerceIn(0, 40)
         simScrollBack = prefs.getBoolean("default_scroll", true)
         simDeadZoneResting = prefs.getBoolean("default_deadzone", true)
-        simSafeShortcuts = prefs.getBoolean("default_shortcuts", true)
+        simSafeShortcuts = prefs.getBoolean("default_shortcuts", false)
         simWorkHours = prefs.getBoolean("default_workhours", false)
         workflows = WorkflowStore.loadAll(this)
         workflowQueue = WorkflowStore.loadQueue(this).toMutableList()
@@ -354,7 +423,10 @@ class MainActivity : AppCompatActivity() {
             .putInt("default_int_min", simIntervalMin)
             .putInt("default_int_max", simIntervalMax)
             .putInt("default_duration", simDurationMin)
-            .putBoolean("default_typos", false)
+            .putBoolean("default_typos", simulateTypos)
+            .putInt("default_typo_ratio", typoRatioPct.coerceIn(0, 30))
+            .putBoolean("default_case_jumble", caseJumbleEnabled)
+            .putInt("default_case_jumble_ratio", caseJumbleRatioPct.coerceIn(0, 40))
             .putBoolean("default_scroll", simScrollBack)
             .putBoolean("default_deadzone", simDeadZoneResting)
             .putBoolean("default_shortcuts", simSafeShortcuts)
@@ -369,7 +441,10 @@ class MainActivity : AppCompatActivity() {
         simIntervalMax = wf.intervalMaxSec
         simDurationMin = wf.durationMinutes
         typingWpm = wf.typingWpm
-        simulateTypos = false
+        simulateTypos = wf.simulateTypos
+        typoRatioPct = wf.typoRatioPct.coerceIn(0, 30)
+        caseJumbleEnabled = wf.caseJumbleEnabled
+        caseJumbleRatioPct = wf.caseJumbleRatioPct.coerceIn(0, 40)
         simScrollBack = wf.scrollBack
         simDeadZoneResting = wf.deadZoneResting
         simSafeShortcuts = wf.safeShortcuts
@@ -393,6 +468,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         hidService?.ensureHidInitialized()
+        if (hidService?.isWorkflowRunning() == true && timerJob?.isActive != true) {
+            startWorkflowTimer()
+        }
         updateTopTelemetry()
         updateHeaderBtBadge()
         if (activeTab == AppTab.SETTINGS) refreshPairedDevicesUi()
@@ -412,7 +490,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         ErrorLogger.setListener(null)
-        workflowJob?.cancel()
+        // Do NOT cancel JokerHidService's running workflow — let Joker keep running in the background!
+        hidService?.setRunStateListener(null)
         timerJob?.cancel()
         scope.cancel()
         if (bound) {
@@ -549,10 +628,13 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun startWorkflowTimer() {
-        workflowStartMs = System.currentTimeMillis()
+        if (workflowStartMs <= 0L) {
+            workflowStartMs = hidService?.getRunSnapshot()?.workflowStartMs?.takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+        }
         timerJob?.cancel()
         timerJob = scope.launch {
-            while (workflowJob?.isActive == true) {
+            while (hidService?.isWorkflowRunning() == true) {
                 updateTopTelemetry()
                 delay(1000L)
             }
@@ -562,11 +644,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun panicStopAll() {
-        workflowJob?.cancel()
-        workflowJob = null
         timerJob?.cancel()
         timerJob = null
-        hidService?.setPaused(false)
+        hidService?.panicStop()
         if (dragLocked) {
             dragLocked = false
             hidService?.sendMouseReport(0, 0, 0, 0)
@@ -574,6 +654,8 @@ class MainActivity : AppCompatActivity() {
         workflowStartMs = 0L
         queueRunning = false
         activeQueueIndex = -1
+        deckDismissedForRun = false
+        deckWallpaperPreview = false
         lastSimStatus = "Stopped — all Bluetooth input halted."
         lastQueueStatus = "Queue stopped."
         lastReplayStatus = "Stopped."
@@ -601,10 +683,11 @@ class MainActivity : AppCompatActivity() {
     private fun updateTopTelemetry() {
         val tv = telemetryView ?: return
         val p = palette()
-        val running = workflowJob?.isActive == true
+        val running = hidService?.isWorkflowRunning() == true
         val paused = hidService?.isPaused() == true
-        val elapsedStr = if (running && workflowStartMs > 0L) {
-            val sec = ((System.currentTimeMillis() - workflowStartMs) / 1000L).coerceAtLeast(0L)
+        val startMs = if (workflowStartMs > 0L) workflowStartMs else hidService?.getRunSnapshot()?.workflowStartMs ?: 0L
+        val elapsedStr = if (running && startMs > 0L) {
+            val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
             String.format(" · %02d:%02d%s", sec / 60L, sec % 60L, if (paused) " PAUSED" else "")
         } else {
             ""
@@ -618,9 +701,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncDeckWallpaperState() {
-        val running = workflowJob?.isActive == true
+        val running = hidService?.isWorkflowRunning() == true
         val paused = hidService?.isPaused() == true
-        val shouldShow = deckWallpaperEnabled && (running || deckWallpaperPreview)
+        val shouldShow = deckWallpaperEnabled && ((running && !deckDismissedForRun) || deckWallpaperPreview)
         deckWallpaperView?.setActiveState(
             active = shouldShow,
             paused = paused && !deckWallpaperPreview,
@@ -764,9 +847,16 @@ class MainActivity : AppCompatActivity() {
             check2.setOnCheckedChangeListener { v, b -> listener(v, b) }
             startBtn.setOnClickListener {
                 val cmdText = cmdInput.text?.toString()?.trim().orEmpty()
-                if (chosenAction == WorkflowStore.CompletionAction.COMMAND && cmdText.isBlank()) {
-                    Toast.makeText(this, "Enter the PC command to run when finished", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
+                if (chosenAction == WorkflowStore.CompletionAction.COMMAND) {
+                    if (cmdText.isBlank()) {
+                        Toast.makeText(this, "Enter the PC command to run when finished", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    val check = ScriptGuardrails.validate(cmdText)
+                    if (!check.allowed) {
+                        Toast.makeText(this, "Blocked by guardrails: ${check.reason}", Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
                 }
                 val cfg = WorkflowStore.CompletionConfig(chosenAction, cmdText)
                 completionConfig = cfg
@@ -906,7 +996,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(2), dp(2), dp(2), dp(2))
             setOnClickListener {
                 activeTab = AppTab.HOME
-                renderActiveTab()
+                renderActiveTab(resetScroll = true)
             }
         }
         header.addView(logo, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) })
@@ -961,7 +1051,7 @@ class MainActivity : AppCompatActivity() {
             minHeight = dp(36)
             minimumHeight = dp(36)
             setPadding(dp(12), dp(4), dp(12), dp(4))
-            visibility = if (workflowJob?.isActive == true) View.VISIBLE else View.GONE
+            visibility = if (hidService?.isWorkflowRunning() == true) View.VISIBLE else View.GONE
         }
         header.addView(headerPanicBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -971,23 +1061,9 @@ class MainActivity : AppCompatActivity() {
         updateHeaderBtBadge()
         updateTopTelemetry()
 
-        // Scrollable Content Area layered over Animated Card-Deck Wallpaper
-        val contentAreaFrame = FrameLayout(this).apply {
-            setBackgroundColor(p.bg)
-        }
-        val wallpaper = DeckShuffleWallpaperView(this).apply {
-            visibility = View.GONE
-            alpha = 0f
-        }
-        deckWallpaperView = wallpaper
-        contentAreaFrame.addView(
-            wallpaper,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        )
-
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            setBackgroundColor(Color.TRANSPARENT)
+            setBackgroundColor(p.bg)
         }
         rootScroll = scroll
 
@@ -998,11 +1074,7 @@ class MainActivity : AppCompatActivity() {
         }
         contentContainer = body
         scroll.addView(body)
-        contentAreaFrame.addView(
-            scroll,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        )
-        root.addView(contentAreaFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         // Native Fixed Bottom Navigation Bar
         root.addView(View(this).apply { setBackgroundColor(p.border) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
@@ -1046,15 +1118,45 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(navBar)
 
-        setContentView(root)
+        // Outermost FrameLayout so the shuffling card-deck wallpaper sits OVER EVERY ELEMENT
+        // (top bar, content, and bottom nav). Tapping anywhere drops the deck and returns cleanly.
+        val outerFrame = FrameLayout(this)
+        outerFrame.addView(
+            root,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        val wallpaper = DeckShuffleWallpaperView(this).apply {
+            visibility = View.GONE
+            alpha = 0f
+            isClickable = true
+            isFocusable = true
+            onTapDismiss = {
+                deckDismissedForRun = true
+                deckWallpaperPreview = false
+                syncDeckWallpaperState()
+            }
+        }
+        deckWallpaperView = wallpaper
+        outerFrame.addView(
+            wallpaper,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        setContentView(outerFrame)
         ViewCompat.requestApplyInsets(root)
         syncDeckWallpaperState()
         renderActiveTab()
     }
 
-    private fun renderActiveTab() {
+    private fun renderActiveTab(resetScroll: Boolean = false) {
         val p = palette()
         val container = contentContainer ?: return
+        val scroll = rootScroll
+        val viewKey = "${activeTab.name}:$homeSubTab:$scriptsSubTab"
+        val shouldResetScroll = resetScroll || viewKey != lastRenderedViewKey
+        val savedScrollY = if (shouldResetScroll) 0 else (scroll?.scrollY ?: 0)
+        lastRenderedViewKey = viewKey
+
         container.removeAllViews()
 
         simStatusView = null
@@ -1097,8 +1199,10 @@ class MainActivity : AppCompatActivity() {
                     rootScroll?.smoothScrollTo(0, anchor.top)
                 }
             }
-        } else {
+        } else if (shouldResetScroll) {
             rootScroll?.post { rootScroll?.scrollTo(0, 0) }
+        } else {
+            rootScroll?.post { rootScroll?.scrollTo(0, savedScrollY) }
         }
     }
 
@@ -1145,7 +1249,7 @@ class MainActivity : AppCompatActivity() {
 
         val wf = activeWorkflow()
         val wfColor = safeColor(wf.colorHex, p.accent)
-        val running = workflowJob?.isActive == true && !queueRunning
+        val running = hidService?.isWorkflowRunning() == true && !queueRunning
 
         // Vibrant Hero Action Card
         val hero = LinearLayout(this).apply {
@@ -1635,61 +1739,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
         confirmSafeTargetAndRun(item.title, isContinuousSingleRun = false) { completionCfg, _ ->
-            svc.setPaused(false)
-            workflowJob?.cancel()
-            lastSimStatus = "Running '${item.title}'..."
-            lastScriptStatus = lastSimStatus
-            simStatusView?.text = lastSimStatus
-            scriptStatusView?.text = lastScriptStatus
-            HumanWorkflows.clearSkipRequest()
-            workflowJob = scope.launch(Dispatchers.IO) {
-                try {
-                    HumanWorkflows.runCatalogItemOnce(
-                        service = svc,
-                        title = item.title,
-                        payload = effectivePayload,
-                        isMousePattern = item.isMousePattern,
-                        pressEnter = item.pressEnter,
-                        wpm = typingWpm,
-                        repeatCount = 1,
-                        pauseBetweenSec = 1
-                    ) { step ->
-                        runOnUiThread {
-                            lastSimStatus = step
-                            lastScriptStatus = step
-                            simStatusView?.text = step
-                            scriptStatusView?.text = step
-                        }
-                    }
-                    if (completionCfg.action != WorkflowStore.CompletionAction.NONE) {
-                        HumanWorkflows.performCompletionAction(svc, completionCfg) { step ->
-                            runOnUiThread {
-                                lastSimStatus = step
-                                lastScriptStatus = step
-                                simStatusView?.text = step
-                                scriptStatusView?.text = step
-                            }
-                        }
-                    } else {
-                        runOnUiThread {
-                            lastSimStatus = "Done: ${item.title}"
-                            lastScriptStatus = lastSimStatus
-                            simStatusView?.text = lastSimStatus
-                            scriptStatusView?.text = lastScriptStatus
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (t !is kotlinx.coroutines.CancellationException) {
-                        ErrorLogger.report(
-                            this@MainActivity,
-                            "CATALOG",
-                            "Workflow action failed",
-                            t.message ?: t.javaClass.simpleName,
-                            "Check Bluetooth connection and retry."
-                        )
-                    }
-                }
-            }
+            deckDismissedForRun = false
+            svc.startCatalogAction(
+                title = item.title,
+                payload = effectivePayload,
+                isMousePattern = item.isMousePattern,
+                pressEnter = item.pressEnter,
+                wpm = typingWpm,
+                completionCfg = completionCfg
+            )
             startWorkflowTimer()
         }
     }
@@ -1705,53 +1763,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         confirmSafeTargetAndRun(title, isContinuousSingleRun = false) { completionCfg, _ ->
-            val lines = resolvedCode.split("\n").map { listOf(it) }
-            svc.setPaused(false)
-            workflowJob?.cancel()
-            lastSimStatus = "Running script: $title..."
-            lastScriptStatus = lastSimStatus
-            simStatusView?.text = lastSimStatus
-            scriptStatusView?.text = lastScriptStatus
-            workflowJob = scope.launch(Dispatchers.IO) {
-                try {
-                    svc.replayRowsToLaptop(
-                        lines,
-                        columnMode = true,
-                        typingWpm,
-                        simulateTypos = false,
-                        countdownSec = 4,
-                        exactMode = true,
-                        skipComments = true
-                    ) { msg ->
-                        runOnUiThread {
-                            lastSimStatus = msg
-                            lastScriptStatus = msg
-                            simStatusView?.text = msg
-                            scriptStatusView?.text = msg
-                        }
-                    }
-                    if (completionCfg.action != WorkflowStore.CompletionAction.NONE) {
-                        HumanWorkflows.performCompletionAction(svc, completionCfg) { step ->
-                            runOnUiThread {
-                                lastSimStatus = step
-                                lastScriptStatus = step
-                                simStatusView?.text = step
-                                scriptStatusView?.text = step
-                            }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (t !is kotlinx.coroutines.CancellationException) {
-                        ErrorLogger.report(
-                            this@MainActivity,
-                            "SCRIPT",
-                            "Script replay error",
-                            t.message ?: t.javaClass.simpleName,
-                            "Check Bluetooth connection and retry."
-                        )
-                    }
-                }
-            }
+            deckDismissedForRun = false
+            svc.startScriptReplay(
+                title = title,
+                resolvedCode = resolvedCode,
+                wpm = typingWpm,
+                completionCfg = completionCfg
+            )
             startWorkflowTimer()
         }
     }
@@ -1779,38 +1797,18 @@ class MainActivity : AppCompatActivity() {
                 intervalMaxSec = simIntervalMax,
                 durationMinutes = effectiveDur,
                 typingWpm = typingWpm,
-                simulateTypos = false,
+                simulateTypos = simulateTypos,
+                typoRatioPct = typoRatioPct,
+                caseJumbleEnabled = caseJumbleEnabled,
+                caseJumbleRatioPct = caseJumbleRatioPct,
                 scrollBack = simScrollBack,
                 allowDeadZoneResting = simDeadZoneResting,
                 allowSafeShortcuts = simSafeShortcuts,
                 workHoursEnabled = simWorkHours
             )
-            svc.setPaused(false)
-            workflowJob?.cancel()
-            lastSimStatus = "Running '${wf.name}' at $typingWpm WPM..."
-            simStatusView?.text = lastSimStatus
+            deckDismissedForRun = false
             pauseBtnRef?.text = "Pause"
-            HumanWorkflows.clearSkipRequest()
-            workflowJob = scope.launch(Dispatchers.IO) {
-                try {
-                    HumanWorkflows.runSimulator(svc, cfg, completionCfg) { step ->
-                        runOnUiThread {
-                            lastSimStatus = step
-                            simStatusView?.text = step
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (t !is kotlinx.coroutines.CancellationException) {
-                        ErrorLogger.report(
-                            this@MainActivity,
-                            "WORKFLOW",
-                            "Workflow stopped by error",
-                            t.message ?: t.javaClass.simpleName,
-                            "Check Bluetooth connection and retry."
-                        )
-                    }
-                }
-            }
+            svc.startSingleWorkflow(wf.name, cfg, completionCfg)
             startWorkflowTimer()
         }
     }
@@ -2193,12 +2191,17 @@ class MainActivity : AppCompatActivity() {
             makeBtn("Shuffle", withAlpha(p.highlight, 38), p.text, p.highlight, 18f) {
                 if (workflowQueue.isEmpty()) {
                     workflowQueue = CatalogLibrary.ALL_ITEMS.shuffled().take(100).map {
-                        WorkflowStore.queueItemFromCatalog(it, wrapPsForCmd, 1, typingWpm)
+                        WorkflowStore.queueItemFromCatalog(it, wrapPsForCmd, 1, Random.nextInt(26, 86))
                     }.toMutableList()
-                    Toast.makeText(this, "Loaded 100 shuffled catalog workflows!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Loaded 100 shuffled workflows with mixed WPM!", Toast.LENGTH_SHORT).show()
                 } else {
                     workflowQueue.shuffle()
-                    Toast.makeText(this, "Shuffled ${workflowQueue.size} queued items!", Toast.LENGTH_SHORT).show()
+                    for (i in workflowQueue.indices) {
+                        val cur = workflowQueue[i]
+                        val mixedWpm = Random.nextInt(26, 86).coerceIn(22, 110)
+                        workflowQueue[i] = cur.copy(typingWpm = mixedWpm)
+                    }
+                    Toast.makeText(this, "Shuffled order & typing speeds for ${workflowQueue.size} items!", Toast.LENGTH_SHORT).show()
                 }
                 WorkflowStore.saveQueue(this, workflowQueue)
                 renderActiveTab()
@@ -2280,7 +2283,7 @@ class MainActivity : AppCompatActivity() {
                     setPadding(dp(34), dp(6), 0, 0)
                 }
                 controls.addView(TextView(this).apply {
-                    text = item.modeLabel()
+                    text = "${item.modeLabel()} · ${item.typingWpm} WPM"
                     textSize = 10.5f
                     setTextColor(p.muted)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -2667,50 +2670,12 @@ class MainActivity : AppCompatActivity() {
             else -> "${snapshot.size}-Item Queue"
         }
         confirmSafeTargetAndRun(label, isContinuousSingleRun = false) { completionCfg, _ ->
-            svc.setPaused(false)
-            workflowJob?.cancel()
+            deckDismissedForRun = false
             queueRunning = true
             activeQueueIndex = 0
             activeQueueRound = 1
-            lastQueueStatus = "Starting ${snapshot.size} queued items..."
-            queueStatusView?.text = lastQueueStatus
             pauseBtnRef?.text = "Pause"
-            HumanWorkflows.clearSkipRequest()
-            workflowJob = scope.launch(Dispatchers.IO) {
-                try {
-                    HumanWorkflows.runWorkflowQueue(svc, snapshot, settingsSnap, completionCfg) { prog ->
-                        runOnUiThread {
-                            val idxChanged = prog.stepIndex != activeQueueIndex || prog.round != activeQueueRound
-                            activeQueueIndex = prog.stepIndex
-                            activeQueueRound = prog.round
-                            lastQueueStatus = prog.statusText
-                            queueStatusView?.text = prog.statusText
-                            if (idxChanged && activeTab == AppTab.HOME && homeSubTab == "queue") {
-                                renderActiveTab()
-                            }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (t !is kotlinx.coroutines.CancellationException) {
-                        ErrorLogger.report(
-                            this@MainActivity,
-                            "QUEUE",
-                            "Workflow queue stopped by error",
-                            t.message ?: t.javaClass.simpleName,
-                            "Check Bluetooth connection and restart the queue."
-                        )
-                    }
-                } finally {
-                    val finishedJob = coroutineContext[kotlinx.coroutines.Job]
-                    runOnUiThread {
-                        if (workflowJob === finishedJob) {
-                            queueRunning = false
-                            activeQueueIndex = -1
-                            updateTopTelemetry()
-                        }
-                    }
-                }
-            }
+            svc.startQueue(snapshot, settingsSnap, completionCfg)
             startWorkflowTimer()
         }
     }
@@ -2850,32 +2815,20 @@ class MainActivity : AppCompatActivity() {
                 val rows = file.rowsFor(selectedSheetName)
                 replayProgressPct = 0
                 replayProgressBar?.progress = 0
-                workflowJob?.cancel()
                 val isScriptFile = file.sourceType == "script"
-                workflowJob = scope.launch(Dispatchers.IO) {
-                    svc.replayRowsToLaptop(
-                        rows,
-                        replayColumnMode,
-                        typingWpm,
-                        simulateTypos = false,
-                        replayCountdownSec,
-                        exactMode = true,
-                        skipComments = isScriptFile
-                    ) { msg ->
-                        runOnUiThread {
-                            lastReplayStatus = msg
-                            replayStatusView?.text = msg
-                            Regex("(\\d+)%").find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { pct ->
-                                replayProgressPct = pct
-                                replayProgressBar?.progress = pct
-                            }
-                            if (msg.startsWith("Done!")) {
-                                replayProgressPct = 100
-                                replayProgressBar?.progress = 100
-                            }
-                        }
-                    }
-                }
+                deckDismissedForRun = false
+                svc.startFileReplay(
+                    rows = rows,
+                    columnMode = replayColumnMode,
+                    wpm = typingWpm,
+                    simulateTypos = if (isScriptFile) false else simulateTypos,
+                    typoRatioPct = typoRatioPct,
+                    caseJumbleEnabled = if (isScriptFile) false else caseJumbleEnabled,
+                    caseJumbleRatioPct = caseJumbleRatioPct,
+                    countdownSec = replayCountdownSec,
+                    exactMode = isScriptFile || (!simulateTypos && !caseJumbleEnabled),
+                    skipComments = isScriptFile
+                )
                 startWorkflowTimer()
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply { marginEnd = dp(8) }
@@ -3794,6 +3747,7 @@ class MainActivity : AppCompatActivity() {
                     deckWallpaperEnabled = true
                     prefs.edit().putBoolean("deck_wallpaper_enabled", true).apply()
                 }
+                deckDismissedForRun = false
                 deckWallpaperPreview = !deckWallpaperPreview
                 syncDeckWallpaperState()
                 renderActiveTab()
@@ -4037,7 +3991,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         genCard.addView(CheckBox(this).apply {
-            text = "Safe shortcuts (Ctrl+Tab, Alt+Tab, Ctrl+F)"
+            text = "Safe shortcuts (off = Laptop Keyboard Priority)"
             isChecked = simSafeShortcuts
             setTextColor(p.text)
             setOnCheckedChangeListener { _, checked ->
@@ -4045,6 +3999,74 @@ class MainActivity : AppCompatActivity() {
                 saveDefaultSimPrefs()
             }
         })
+
+        // Typo simulation + ratio slider (0–30%)
+        val typoLabel = TextView(this).apply {
+            text = "Typo ratio: $typoRatioPct% (text/notes only, formulas stay exact)"
+            textSize = 11.5f
+            setTextColor(p.muted)
+            setPadding(dp(28), 0, 0, dp(2))
+        }
+        val typoBar = SeekBar(this).apply {
+            max = 30
+            progress = typoRatioPct.coerceIn(0, 30)
+            isEnabled = simulateTypos
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    typoRatioPct = value.coerceIn(0, 30)
+                    typoLabel.text = "Typo ratio: $typoRatioPct% (text/notes only, formulas stay exact)"
+                    if (fromUser) saveDefaultSimPrefs()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        genCard.addView(CheckBox(this).apply {
+            text = "Simulate occasional typos + Backspace fix"
+            isChecked = simulateTypos
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                simulateTypos = checked
+                typoBar.isEnabled = checked
+                saveDefaultSimPrefs()
+            }
+        })
+        genCard.addView(typoLabel)
+        genCard.addView(typoBar)
+
+        // Mixed capital/lowercase jumble + ratio slider (0–40%)
+        val jumbleLabel = TextView(this).apply {
+            text = "Mixed case ratio: $caseJumbleRatioPct% (text/notes only)"
+            textSize = 11.5f
+            setTextColor(p.muted)
+            setPadding(dp(28), 0, 0, dp(2))
+        }
+        val jumbleBar = SeekBar(this).apply {
+            max = 40
+            progress = caseJumbleRatioPct.coerceIn(0, 40)
+            isEnabled = caseJumbleEnabled
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    caseJumbleRatioPct = value.coerceIn(0, 40)
+                    jumbleLabel.text = "Mixed case ratio: $caseJumbleRatioPct% (text/notes only)"
+                    if (fromUser) saveDefaultSimPrefs()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        genCard.addView(CheckBox(this).apply {
+            text = "Jumble mixed capital & small letters"
+            isChecked = caseJumbleEnabled
+            setTextColor(p.text)
+            setOnCheckedChangeListener { _, checked ->
+                caseJumbleEnabled = checked
+                jumbleBar.isEnabled = checked
+                saveDefaultSimPrefs()
+            }
+        })
+        genCard.addView(jumbleLabel)
+        genCard.addView(jumbleBar)
 
         genCard.addView(CheckBox(this).apply {
             text = "Work-hours schedule (9:00-17:00 + 5m breaks)"
@@ -4242,6 +4264,285 @@ class MainActivity : AppCompatActivity() {
         errCard.addView(errBtns, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         parent.addView(errCard, cardMargin())
 
+        // --- E2. Online Updates & Add-ons (GitHub Pages) ---
+        val (curVerCode, curVerName) = getAppVersionInfo()
+        val pagesCard = makeCard(p)
+        pagesCard.addView(TextView(this).apply {
+            text = "Updates & Add-ons (GitHub Pages)"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+        pagesCard.addView(TextView(this).apply {
+            text = "Installed APK: v$curVerName (build $curVerCode) · HTTPS-only · Guardrail-filtered JSON packs"
+            textSize = 11.5f
+            setTextColor(p.muted)
+            setPadding(0, dp(3), 0, dp(8))
+        })
+
+        val pagesUrlInput = EditText(this).apply {
+            setText(GitHubPagesClient.loadBaseUrl(this@MainActivity))
+            hint = "https://<owner>.github.io/<repo>"
+            setTextColor(p.text)
+            setHintTextColor(p.muted)
+            textSize = 12f
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            background = rounded(p.surface, p.border, 16f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        pagesCard.addView(pagesUrlInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val urlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        urlRow.addView(
+            makeBtn("Save URL", p.surface, p.text, p.border, 16f) {
+                val res = GitHubPagesClient.saveBaseUrl(this, pagesUrlInput.text.toString())
+                if (res.isSuccess) {
+                    Toast.makeText(this, "GitHub Pages URL saved", Toast.LENGTH_SHORT).show()
+                    renderActiveTab()
+                } else {
+                    Toast.makeText(this, res.exceptionOrNull()?.message ?: "Invalid URL", Toast.LENGTH_LONG).show()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        urlRow.addView(
+            makeBtn(if (updateCheckBusy) "Checking..." else "Check Updates", p.accent, Color.WHITE, Color.TRANSPARENT, 16f) {
+                if (updateCheckBusy) return@makeBtn
+                val saveAttempt = GitHubPagesClient.saveBaseUrl(this, pagesUrlInput.text.toString())
+                if (saveAttempt.isFailure) {
+                    lastUpdateStatusText = saveAttempt.exceptionOrNull()?.message ?: "Invalid HTTPS GitHub Pages URL."
+                    renderActiveTab()
+                    return@makeBtn
+                }
+                val base = saveAttempt.getOrThrow()
+                updateCheckBusy = true
+                lastUpdateStatusText = "Checking $base/apk/manifest.json ..."
+                renderActiveTab()
+                scope.launch {
+                    val result = GitHubPagesClient.checkForUpdate(base, curVerCode, curVerName)
+                    updateCheckBusy = false
+                    lastUpdateResult = result
+                    lastUpdateStatusText = when {
+                        !result.ok -> "Update check failed: ${result.error}"
+                        result.hasUpdate -> "Update available: v${result.latestVersionName} (build ${result.latestVersionCode})"
+                        else -> "Up to date: v$curVerName (build $curVerCode)"
+                    }
+                    if (!isFinishing && !isDestroyed) renderActiveTab()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
+        )
+        pagesCard.addView(urlRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val updRes = lastUpdateResult
+        pagesCard.addView(TextView(this).apply {
+            text = buildString {
+                append(lastUpdateStatusText)
+                if (updRes != null && updRes.ok) {
+                    if (updRes.publishedAt.isNotBlank()) append("\nPublished: ${updRes.publishedAt}")
+                    if (updRes.notes.isNotBlank()) append("\nNotes: ${updRes.notes}")
+                    if (updRes.sha256.isNotBlank()) append("\nSHA-256: ${updRes.sha256.take(24)}...")
+                }
+            }
+            textSize = 11f
+            setTextColor(
+                when {
+                    updRes != null && !updRes.ok -> p.warn
+                    updRes != null && updRes.hasUpdate -> p.ok
+                    else -> p.muted
+                }
+            )
+            background = rounded(p.surface, p.border, 14f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        if (updRes != null && updRes.ok && updRes.hasUpdate && updRes.apkUrl.isNotBlank()) {
+            pagesCard.addView(
+                makeBtn("Download APK v${updRes.latestVersionName}", p.ok, Color.WHITE, Color.TRANSPARENT, 16f) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updRes.apkUrl))
+                        startActivity(intent)
+                    } catch (_: Throwable) {
+                        Toast.makeText(this, "Could not open browser for APK download.", Toast.LENGTH_LONG).show()
+                    }
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            )
+        }
+
+        val addonHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        addonHeader.addView(TextView(this).apply {
+            text = "Online Add-ons (Pure Terminal)"
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addonHeader.addView(
+            makeBtn(if (addonCatalogBusy) "Loading..." else "Browse Add-ons", p.surface, p.text, p.border, 16f) {
+                if (addonCatalogBusy) return@makeBtn
+                val saveAttempt = GitHubPagesClient.saveBaseUrl(this, pagesUrlInput.text.toString())
+                if (saveAttempt.isFailure) {
+                    lastAddonStatusText = saveAttempt.exceptionOrNull()?.message ?: "Invalid HTTPS GitHub Pages URL."
+                    renderActiveTab()
+                    return@makeBtn
+                }
+                val base = saveAttempt.getOrThrow()
+                addonCatalogBusy = true
+                lastAddonStatusText = "Loading add-on index from GitHub Pages..."
+                renderActiveTab()
+                scope.launch {
+                    val cat = GitHubPagesClient.fetchAddonCatalog(base)
+                    addonCatalogBusy = false
+                    if (cat.ok) {
+                        remoteAddons = cat.addons
+                        lastAddonStatusText = if (cat.addons.isEmpty()) {
+                            "No add-ons published yet on GitHub Pages."
+                        } else {
+                            "Found ${cat.addons.size} add-on pack(s). All scripts are checked by Guardrails."
+                        }
+                    } else {
+                        lastAddonStatusText = "Could not load add-ons: ${cat.error}"
+                    }
+                    if (!isFinishing && !isDestroyed) renderActiveTab()
+                }
+            }.apply {
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+            }
+        )
+        pagesCard.addView(addonHeader)
+
+        pagesCard.addView(TextView(this).apply {
+            text = lastAddonStatusText
+            textSize = 11f
+            setTextColor(p.muted)
+            setPadding(0, dp(2), 0, dp(6))
+        })
+
+        val installedAddons = AddonStore.listInstalled(this)
+        val installedById = installedAddons.associateBy { it.id }
+
+        for (summary in remoteAddons) {
+            val existing = installedById[summary.id]
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(p.surface, p.border, 14f)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+            val metaCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            metaCol.addView(TextView(this).apply {
+                text = "${summary.name} · v${summary.version}"
+                textSize = 12.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(p.text)
+            })
+            metaCol.addView(TextView(this).apply {
+                text = summary.description.ifBlank { "${summary.category} pack (${summary.itemCount} items)" }
+                textSize = 10.5f
+                setTextColor(p.muted)
+                setPadding(0, dp(2), dp(6), 0)
+            })
+            row.addView(metaCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(
+                makeBtn(
+                    if (existing != null) "Update" else "Install",
+                    if (existing != null) p.surface else p.accent,
+                    if (existing != null) p.text else Color.WHITE,
+                    if (existing != null) p.border else Color.TRANSPARENT,
+                    14f
+                ) {
+                    val base = GitHubPagesClient.loadBaseUrl(this)
+                    lastAddonStatusText = "Installing ${summary.name}..."
+                    renderActiveTab()
+                    scope.launch {
+                        val res = GitHubPagesClient.installAddon(this@MainActivity, base, summary)
+                        lastAddonStatusText = if (res.ok) {
+                            "Installed ${summary.name}: ${res.keptCount} safe item(s)" +
+                                if (res.blockedCount > 0) " (${res.blockedCount} blocked by guardrails)." else "."
+                        } else {
+                            "Install failed: ${res.error}"
+                        }
+                        if (!isFinishing && !isDestroyed) renderActiveTab()
+                    }
+                }.apply {
+                    minHeight = dp(36)
+                    minimumHeight = dp(36)
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                }
+            )
+            pagesCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        }
+
+        if (installedAddons.isNotEmpty()) {
+            pagesCard.addView(TextView(this).apply {
+                text = "Installed Packs (${installedAddons.size})"
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(p.accentText)
+                setPadding(0, dp(10), 0, dp(4))
+            })
+            for (addon in installedAddons) {
+                val iRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = rounded(p.surface, p.border, 14f)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                }
+                val iCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                iCol.addView(TextView(this).apply {
+                    text = "${addon.name} (v${addon.version})"
+                    textSize = 12f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(p.text)
+                })
+                iCol.addView(TextView(this).apply {
+                    text = "${addon.items.size} safe item(s) · ${addon.category}"
+                    textSize = 10.5f
+                    setTextColor(p.muted)
+                })
+                iRow.addView(iCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                iRow.addView(
+                    makeBtn("+ Queue", p.accent, Color.WHITE, Color.TRANSPARENT, 14f) {
+                        val (items, blocked) = AddonStore.toQueueItems(addon, typingWpm)
+                        if (items.isNotEmpty()) {
+                            workflowQueue.addAll(items)
+                            WorkflowStore.saveQueue(this, workflowQueue)
+                            val msg = "Added ${items.size} item(s) from ${addon.name} to Queue" +
+                                if (blocked > 0) " ($blocked blocked)." else "."
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(this, "No safe items available to queue.", Toast.LENGTH_SHORT).show()
+                        }
+                    }.apply {
+                        minHeight = dp(34)
+                        minimumHeight = dp(34)
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+                    }
+                )
+                iRow.addView(
+                    makeBtn("Remove", p.surface, p.muted, p.border, 14f) {
+                        AddonStore.remove(this, addon.id)
+                        Toast.makeText(this, "Removed ${addon.name}", Toast.LENGTH_SHORT).show()
+                        renderActiveTab()
+                    }.apply {
+                        minHeight = dp(34)
+                        minimumHeight = dp(34)
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                    }
+                )
+                pagesCard.addView(iRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+            }
+        }
+        parent.addView(pagesCard, cardMargin())
+
         // --- F. Help & Onboarding Tutorial ---
         val guideCard = makeCard(p)
         val guideRow = LinearLayout(this).apply {
@@ -4273,6 +4574,21 @@ class MainActivity : AppCompatActivity() {
         parent.addView(guideCard, cardMargin())
 
         refreshPairedDevicesUi()
+    }
+
+    private fun getAppVersionInfo(): Pair<Long, String> {
+        return try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            code to (info.versionName ?: "1.0.0")
+        } catch (_: Throwable) {
+            1L to "1.0.0"
+        }
     }
 
     private fun maybeShowOnboarding() {

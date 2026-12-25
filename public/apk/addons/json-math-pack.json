@@ -1,0 +1,43 @@
+{
+  "id": "json-math-pack",
+  "name": "JSON & Math Sandbox Pack",
+  "version": "1.0.0",
+  "category": "powershell",
+  "description": "Anonymous in-memory JSON pipelines, prime checks, and synthetic SHA-256 samplers for pure terminal sessions.",
+  "author": "Joker",
+  "items": [
+    {
+      "id": "ps-ram-json-rollup",
+      "title": "RAM JSON Rollup",
+      "type": "script",
+      "language": "powershell",
+      "summary": "Builds and groups synthetic order records purely in memory.",
+      "repeatCount": 1,
+      "durationMinutes": 4,
+      "pressEnter": true,
+      "payload": "$regions = @('North','South','East','West')\n$rows = 1..12 | ForEach-Object { [PSCustomObject]@{ Id=$_; Region=($regions | Get-Random); Qty=(Get-Random -Min 1 -Max 20) } }\n$rows | Group-Object Region | ForEach-Object { [PSCustomObject]@{ Region=$_.Name; Count=$_.Count } } | Format-Table -AutoSize"
+    },
+    {
+      "id": "ps-prime-check",
+      "title": "Quick Prime List",
+      "type": "catalog",
+      "language": "powershell",
+      "summary": "Computes prime numbers up to 100 in memory.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "(2..100 | Where-Object { $n = $_; -not (2..10 | Where-Object { $n -ne $_ -and $n % $_ -eq 0 }) }) -join ', '"
+    },
+    {
+      "id": "ps-guid-digest",
+      "title": "Synthetic GUID Token Stream",
+      "type": "script",
+      "language": "powershell",
+      "summary": "Emits random truncated GUID tokens purely in memory.",
+      "repeatCount": 1,
+      "durationMinutes": 3,
+      "pressEnter": true,
+      "payload": "1..6 | ForEach-Object { Write-Host \"[TOK $_] $([guid]::NewGuid().ToString().Substring(0, 12))\" -ForegroundColor Yellow; Start-Sleep -Seconds 2 }"
+    }
+  ]
+}

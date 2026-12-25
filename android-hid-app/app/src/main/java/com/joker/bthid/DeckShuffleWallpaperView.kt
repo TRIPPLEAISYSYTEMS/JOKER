@@ -10,8 +10,10 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import kotlin.math.PI
+import kotlin.random.Random
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -98,8 +100,20 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     private var isActive = false
     private var isPaused = false
     private var isDark = true
+    private var isFalling = false
+    private var fallElapsedSec = 0f
+    private val fallDurationSec = 0.92f
+    private val fallVelX = FloatArray(32)
+    private val fallVelY = FloatArray(32)
+    private val fallSpin = FloatArray(32)
+    var onTapDismiss: (() -> Unit)? = null
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cardFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -125,14 +139,63 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
 
     private val frameRunnable = object : Runnable {
         override fun run() {
-            if (!isActive || isPaused || visibility != VISIBLE) return
+            if ((!isActive && !isFalling) || (isPaused && !isFalling) || visibility != VISIBLE) return
             val now = System.nanoTime()
             val dt = if (lastFrameNs == 0L) 0.016f else ((now - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
             lastFrameNs = now
-            advanceSimulation(dt)
-            invalidate()
-            postDelayed(this, 22L) // Smooth ~45fps, gentle on battery
+            if (isFalling) {
+                advanceFall(dt)
+                invalidate()
+                if (fallElapsedSec >= fallDurationSec) {
+                    isFalling = false
+                    fallElapsedSec = 0f
+                    visibility = GONE
+                    alpha = 1f
+                    onTapDismiss?.invoke()
+                    return
+                }
+            } else {
+                advanceSimulation(dt)
+                invalidate()
+            }
+            postDelayed(this, 18L)
         }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (visibility != VISIBLE || (!isActive && !isFalling)) return false
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            triggerFallAndDismiss()
+            return true
+        }
+        return true
+    }
+
+    fun triggerFallAndDismiss() {
+        if (isFalling || visibility != VISIBLE) return
+        isFalling = true
+        fallElapsedSec = 0f
+        isActive = false
+        for (i in 0 until 32) {
+            fallVelX[i] = Random.nextFloat() * 380f - 190f
+            fallVelY[i] = -Random.nextFloat() * 240f - 80f
+            fallSpin[i] = (if (Random.nextBoolean()) 1f else -1f) * (160f + Random.nextFloat() * 260f)
+        }
+        lastFrameNs = System.nanoTime()
+        removeCallbacks(frameRunnable)
+        post(frameRunnable)
+    }
+
+    private fun advanceFall(dt: Float) {
+        fallElapsedSec += dt
+        val gravity = 2400f
+        for (i in 0 until 32) {
+            fallVelY[i] += gravity * dt
+            renderPoses[i].x += fallVelX[i] * dt
+            renderPoses[i].y += fallVelY[i] * dt
+            renderPoses[i].angleDeg += fallSpin[i] * dt
+        }
+        alpha = (1f - (fallElapsedSec / fallDurationSec)).coerceIn(0f, 1f)
     }
 
     fun setThemeDark(dark: Boolean) {
@@ -143,6 +206,7 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     }
 
     fun setActiveState(active: Boolean, paused: Boolean, dark: Boolean) {
+        if (isFalling && !active) return
         val stateChanged = (isActive != active) || (isPaused != paused) || (isDark != dark)
         isDark = dark
         isActive = active
@@ -150,12 +214,14 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         if (!active) {
             removeCallbacks(frameRunnable)
             lastFrameNs = 0L
-            animate().alpha(0f).setDuration(260L).withEndAction {
-                if (!isActive) visibility = GONE
+            animate().alpha(0f).setDuration(220L).withEndAction {
+                if (!isActive && !isFalling) visibility = GONE
             }.start()
             return
         }
 
+        isFalling = false
+        fallElapsedSec = 0f
         if (visibility != VISIBLE) {
             alpha = 0f
             visibility = VISIBLE
@@ -166,7 +232,9 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                     renderPoses[i] = targetPoses[i].copy()
                 }
             }
-            animate().alpha(1f).setDuration(360L).start()
+            animate().alpha(1f).setDuration(260L).start()
+        } else if (alpha < 1f) {
+            alpha = 1f
         }
 
         if (!paused) {
@@ -364,8 +432,8 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // Subtle ambient backdrop tint behind the deck
-        val bgColor = if (isDark) Color.parseColor("#0A0E1A") else Color.parseColor("#EEF2FA")
+        // Rich full-screen scrim so the deck sits clearly OVER every UI element while Joker works
+        val bgColor = if (isDark) Color.argb(228, 7, 11, 20) else Color.argb(224, 238, 242, 250)
         bgPaint.color = bgColor
         canvas.drawRect(0f, 0f, w, h, bgPaint)
 
@@ -374,10 +442,10 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
             renderPoses[a].zOrder.compareTo(renderPoses[b].zOrder)
         }
 
-        val cardW = (min(w, h) * 0.155f).coerceIn(72f, 136f)
+        val cardW = (min(w, h) * 0.16f).coerceIn(74f, 140f)
         val cardH = cardW * 1.42f
         val cornerR = cardW * 0.13f
-        val deckOpacityScale = if (isDark) 0.38f else 0.34f
+        val deckOpacityScale = if (isDark) 0.94f else 0.90f
 
         for (idx in sortedIndices) {
             val spec = cards[idx]
@@ -472,6 +540,21 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
             }
 
             canvas.restore()
+        }
+
+        if (!isFalling) {
+            val hintText = "Tap anywhere to drop deck & return"
+            val density = resources.displayMetrics.density
+            hintPaint.textSize = 13f * density
+            hintPaint.color = if (isDark) Color.parseColor("#E2E8F0") else Color.parseColor("#0F172A")
+            val textW = hintPaint.measureText(hintText)
+            val padX = 18f * density
+            val pillH = 38f * density
+            val cy = h - 42f * density
+            val pillRect = RectF(w * 0.5f - textW * 0.5f - padX, cy - pillH * 0.5f, w * 0.5f + textW * 0.5f + padX, cy + pillH * 0.5f)
+            hintBgPaint.color = if (isDark) Color.argb(185, 19, 26, 45) else Color.argb(205, 255, 255, 255)
+            canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, hintBgPaint)
+            canvas.drawText(hintText, w * 0.5f, cy + 4.5f * density, hintPaint)
         }
     }
 

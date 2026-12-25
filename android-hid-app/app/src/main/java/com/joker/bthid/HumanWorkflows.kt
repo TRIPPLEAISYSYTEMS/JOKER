@@ -39,9 +39,12 @@ object HumanWorkflows {
         val durationMinutes: Int = 0, // 0 = run until stopped; -1 = randomized 25–45 min session
         val typingWpm: Int = 48,
         val simulateTypos: Boolean = false,
+        val typoRatioPct: Int = 4,
+        val caseJumbleEnabled: Boolean = false,
+        val caseJumbleRatioPct: Int = 8,
         val scrollBack: Boolean = true,
         val allowDeadZoneResting: Boolean = true,
-        val allowSafeShortcuts: Boolean = true,
+        val allowSafeShortcuts: Boolean = false,
         val workHoursEnabled: Boolean = false,
         val startHour: Int = 9,
         val endHour: Int = 17,
@@ -71,14 +74,14 @@ object HumanWorkflows {
     )
 
     private val consoleCommands = listOf(
-        "color 0A && dir /w",
-        "color 0B && tree /a",
-        "color 0E && whoami && hostname",
-        "color 0F && ver && date /t",
-        "color 07 && tasklist /fi \"status eq running\" | more",
-        "powershell -NoProfile -Command \"Get-ChildItem -File | Select -First 8 Name, Length\"",
-        "powershell -NoProfile -Command \"Get-PSDrive C | Select Used, Free\"",
-        "winget upgrade"
+        "ver",
+        "date /t",
+        "time /t",
+        "echo [OK] %TIME% :: synthetic tick",
+        "ping -n 1 127.0.0.1 >nul && echo LOOPBACK_OK",
+        "powershell -NoProfile -Command \"Get-Date -Format 'HH:mm:ss'\"",
+        "powershell -NoProfile -Command \"Write-Host '[PASS] synthetic check' -ForegroundColor Green\"",
+        "powershell -NoProfile -Command \"1..5 | ForEach-Object { '{0}: {1}' -f \$_, (\$_ * \$_) }\""
     )
 
     private fun isInsideWorkHours(cfg: SimulatorConfig): Boolean {
@@ -128,6 +131,13 @@ object HumanWorkflows {
             onStep("Completion action skipped: custom command was blank.")
             return
         }
+        if (config.action == WorkflowStore.CompletionAction.COMMAND) {
+            val check = ScriptGuardrails.validate(cmd)
+            if (!check.allowed) {
+                onStep("Completion blocked by guardrails: ${check.reason}")
+                return
+            }
+        }
         service.waitIfPaused()
         onStep("Completion: opening Windows Run (Win+R)...")
         delay(450L)
@@ -162,6 +172,11 @@ object HumanWorkflows {
                 onStep("Mouse pattern ($r/$reps): $title")
                 service.runMousePattern(payload)
             } else {
+                val guard = ScriptGuardrails.validate(payload)
+                if (!guard.allowed) {
+                    onStep("Blocked by guardrails: ${guard.reason}")
+                    return
+                }
                 onStep("Typing ($r/$reps): ${payload.take(36)}")
                 service.ensureCapsLockOff()
                 service.typeTextHuman(payload, wpm, simulateTypos = false, exactMode = true)
@@ -181,25 +196,21 @@ object HumanWorkflows {
         item: WorkflowStore.QueueItem,
         onStep: (String) -> Unit
     ) {
-        val lines = item.payload
-            .lineSequence()
-            .map { it.trimEnd() }
-            .filter { line ->
-                val t = line.trim()
-                t.isNotEmpty() && !t.startsWith("#") && !t.startsWith("REM ", ignoreCase = true)
-            }
-            .toList()
-        if (lines.isEmpty()) {
-            onStep("Script '${item.name}' has no executable lines.")
+        val (safeLines, blockedCount) = ScriptGuardrails.sanitizeScriptLines(item.payload)
+        if (blockedCount > 0) {
+            onStep("Guardrails skipped $blockedCount unsafe line(s) in '${item.name}'.")
+        }
+        if (safeLines.isEmpty()) {
+            onStep("Script '${item.name}' has no allowed terminal lines.")
             return
         }
         val reps = item.repeatCount.coerceIn(1, 20)
         for (r in 1..reps) {
             if (skipRequested) break
-            for ((lIdx, line) in lines.withIndex()) {
+            for ((lIdx, line) in safeLines.withIndex()) {
                 if (skipRequested) break
                 service.waitIfPaused()
-                onStep("Script ($r/$reps) line ${lIdx + 1}/${lines.size}: ${line.take(30)}")
+                onStep("Script ($r/$reps) line ${lIdx + 1}/${safeLines.size}: ${line.take(30)}")
                 service.ensureCapsLockOff()
                 service.typeTextHuman(line, item.typingWpm, simulateTypos = false, exactMode = true)
                 delay(100L)
@@ -566,7 +577,15 @@ object HumanWorkflows {
             onStep("[$cycle] Research: Alt+Tab -> typing short note...")
             service.sendKeySuspend(HidDescriptors.KEY_TAB, HidDescriptors.MOD_LEFT_ALT)
             delay(Random.nextLong(650, 1250))
-            service.typeTextHuman(note, cfg.typingWpm, simulateTypos = false, exactMode = true)
+            service.typeTextHuman(
+                note,
+                cfg.typingWpm,
+                simulateTypos = cfg.simulateTypos,
+                exactMode = !cfg.simulateTypos && !cfg.caseJumbleEnabled,
+                typoRatioPct = cfg.typoRatioPct,
+                caseJumbleEnabled = cfg.caseJumbleEnabled,
+                caseJumbleRatioPct = cfg.caseJumbleRatioPct
+            )
             service.sendKeySuspend(HidDescriptors.KEY_ENTER)
             delay(Random.nextLong(900, 2100))
             onStep("[$cycle] Research: Alt+Tab back to browser...")
@@ -644,7 +663,15 @@ object HumanWorkflows {
                 onStep("[$cycle] Safe shortcut: Ctrl+F -> \"$term\" -> Esc")
                 service.sendKeySuspend(HidDescriptors.KEY_F, HidDescriptors.MOD_LEFT_CTRL)
                 delay(Random.nextLong(320, 620))
-                service.typeTextHuman(term, cfg.typingWpm, simulateTypos = false, exactMode = true)
+                service.typeTextHuman(
+                    term,
+                    cfg.typingWpm,
+                    simulateTypos = cfg.simulateTypos,
+                    exactMode = !cfg.simulateTypos && !cfg.caseJumbleEnabled,
+                    typoRatioPct = cfg.typoRatioPct,
+                    caseJumbleEnabled = cfg.caseJumbleEnabled,
+                    caseJumbleRatioPct = cfg.caseJumbleRatioPct
+                )
                 delay(Random.nextLong(1500, 3200))
                 service.sendKeySuspend(HidDescriptors.KEY_ESC)
             }
@@ -708,7 +735,16 @@ object HumanWorkflows {
             delay(220)
             for (value in listOf(region, q1, q2, q3, q4, formula, note)) {
                 service.waitIfPaused()
-                service.typeTextHuman(value, cfg.typingWpm, simulateTypos = false, exactMode = true)
+                val isFormula = value.startsWith("=")
+                service.typeTextHuman(
+                    value,
+                    cfg.typingWpm,
+                    simulateTypos = !isFormula && cfg.simulateTypos,
+                    exactMode = isFormula || (!cfg.simulateTypos && !cfg.caseJumbleEnabled),
+                    typoRatioPct = cfg.typoRatioPct,
+                    caseJumbleEnabled = !isFormula && cfg.caseJumbleEnabled,
+                    caseJumbleRatioPct = cfg.caseJumbleRatioPct
+                )
                 service.sendKeySuspend(HidDescriptors.KEY_TAB)
                 delay(Random.nextLong(160, 440))
             }
@@ -733,7 +769,12 @@ object HumanWorkflows {
         onStep: (String) -> Unit
     ) {
         val cmd = consoleCommands.random()
-        onStep("[$cycle] Typing: ${cmd.take(34)}")
+        val guard = ScriptGuardrails.validate(cmd)
+        if (!guard.allowed) {
+            onStep("[$cycle] Skipped blocked command: ${guard.reason}")
+            return
+        }
+        onStep("[$cycle] Terminal: ${cmd.take(34)}")
         service.moveMouseSmooth(Random.nextInt(-60, 61), Random.nextInt(-40, 41))
         service.typeTextHuman(cmd, cfg.typingWpm, simulateTypos = false, exactMode = true)
         delay(Random.nextLong(220, 480))

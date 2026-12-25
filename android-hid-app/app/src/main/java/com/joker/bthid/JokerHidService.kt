@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
@@ -20,7 +21,14 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
@@ -37,8 +45,28 @@ class JokerHidService : Service() {
         val isConnecting: Boolean
     )
 
+    companion object {
+        const val ACTION_PAUSE_TOGGLE = "com.joker.bthid.ACTION_PAUSE_TOGGLE"
+        const val ACTION_STOP = "com.joker.bthid.ACTION_STOP"
+        private const val HID_MIN_GAP_MS = 6L
+        private const val HID_FLUSH_INTERVAL_MS = 10 * 60 * 1000L
+    }
+
+    data class RunSnapshot(
+        val running: Boolean,
+        val paused: Boolean,
+        val queueRunning: Boolean,
+        val activeQueueIndex: Int,
+        val activeQueueRound: Int,
+        val workflowStartMs: Long,
+        val kind: String, // "idle" | "single" | "queue" | "catalog" | "script" | "replay"
+        val statusText: String
+    )
+
     private val binder = LocalBinder()
     private val executor = Executors.newSingleThreadExecutor()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var workflowJob: Job? = null
     private var hidDevice: BluetoothHidDevice? = null
     private var connectedHost: BluetoothDevice? = null
     private var connectingAddress: String? = null
@@ -46,6 +74,7 @@ class JokerHidService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var statusListener: ((String, Boolean) -> Unit)? = null
     private var logListener: ((String) -> Unit)? = null
+    private var runStateListener: ((RunSnapshot) -> Unit)? = null
     private var hidRegistered = false
     private var sawConnectingBeforeDisconnect = false
     private val paused = AtomicBoolean(false)
@@ -55,6 +84,14 @@ class JokerHidService : Service() {
     @Volatile private var capsLockOn = false
     @Volatile private var capsLockKnown = false
     @Volatile private var pendingReregister = false
+    @Volatile private var lastHidReportMs = 0L
+    @Volatile private var lastFlushMs = 0L
+    @Volatile private var queueRunning = false
+    @Volatile private var activeQueueIndex = -1
+    @Volatile private var activeQueueRound = 1
+    @Volatile private var workflowStartMs = 0L
+    @Volatile private var runKind = "idle"
+    @Volatile private var lastRunStatus = "Ready"
 
     inner class LocalBinder : Binder() {
         fun getService(): JokerHidService = this@JokerHidService
@@ -65,19 +102,381 @@ class JokerHidService : Service() {
     override fun onCreate() {
         super.onCreate()
         ErrorLogger.ensureChannel(this)
-        startForegroundWithNotification("Ready — running on phone")
+        startForegroundWithNotification("Ready — running in background")
         acquireWakeLock()
         initBluetoothHid(forceReregister = false)
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_PAUSE_TOGGLE -> {
+                if (isWorkflowRunning()) {
+                    val nowPaused = togglePause()
+                    lastRunStatus = if (nowPaused) "Paused from notification." else "Resumed from notification."
+                    emitRunState()
+                }
+            }
+            ACTION_STOP -> {
+                panicStop()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        workflowJob?.cancel()
+        workflowJob = null
+        sendReleaseAll()
+        serviceScope.cancel()
         try {
             hidDevice?.unregisterApp()
         } catch (_: Throwable) {
         }
         releaseWakeLock()
         executor.shutdownNow()
+    }
+
+    fun isWorkflowRunning(): Boolean = workflowJob?.isActive == true
+
+    fun getRunSnapshot(): RunSnapshot = RunSnapshot(
+        running = isWorkflowRunning(),
+        paused = paused.get(),
+        queueRunning = queueRunning,
+        activeQueueIndex = activeQueueIndex,
+        activeQueueRound = activeQueueRound,
+        workflowStartMs = workflowStartMs,
+        kind = runKind,
+        statusText = lastRunStatus
+    )
+
+    fun setRunStateListener(listener: ((RunSnapshot) -> Unit)?) {
+        runStateListener = listener
+        listener?.invoke(getRunSnapshot())
+    }
+
+    private fun emitRunState() {
+        runStateListener?.invoke(getRunSnapshot())
+    }
+
+    private fun updateRunStatus(msg: String, kind: String = runKind) {
+        runKind = kind
+        lastRunStatus = msg
+        emitRunState()
+    }
+
+    fun panicStop() {
+        workflowJob?.cancel()
+        workflowJob = null
+        paused.set(false)
+        queueRunning = false
+        activeQueueIndex = -1
+        workflowStartMs = 0L
+        runKind = "idle"
+        lastRunStatus = "Stopped — all Bluetooth input halted."
+        sendReleaseAll()
+        updateForegroundText(
+            if (isConnected()) "Connected to ${connectedHost?.name ?: "PC"} — Idle"
+            else "Ready — Idle"
+        )
+        emitRunState()
+    }
+
+    fun startSingleWorkflow(
+        wfName: String,
+        cfg: HumanWorkflows.SimulatorConfig,
+        completionCfg: WorkflowStore.CompletionConfig
+    ) {
+        workflowJob?.cancel()
+        paused.set(false)
+        queueRunning = false
+        activeQueueIndex = -1
+        workflowStartMs = System.currentTimeMillis()
+        lastFlushMs = workflowStartMs
+        runKind = "single"
+        lastRunStatus = "Running '$wfName' at ${cfg.typingWpm} WPM..."
+        HumanWorkflows.clearSkipRequest()
+        updateForegroundText("Running: $wfName")
+        emitRunState()
+        workflowJob = serviceScope.launch {
+            try {
+                HumanWorkflows.runSimulator(this@JokerHidService, cfg, completionCfg) { step ->
+                    updateRunStatus(step, "single")
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    ErrorLogger.report(
+                        this@JokerHidService,
+                        "WORKFLOW",
+                        "Workflow stopped by error",
+                        t.message ?: t.javaClass.simpleName,
+                        "Check Bluetooth connection and retry."
+                    )
+                }
+            } finally {
+                sendReleaseAll()
+                val myJob = coroutineContext[Job]
+                if (workflowJob === myJob) {
+                    workflowStartMs = 0L
+                    runKind = "idle"
+                    updateForegroundText(
+                        if (isConnected()) "Connected to ${connectedHost?.name ?: "PC"} — Idle"
+                        else "Ready — Idle"
+                    )
+                    emitRunState()
+                }
+            }
+        }
+    }
+
+    fun startQueue(
+        snapshot: List<WorkflowStore.QueueItem>,
+        settingsSnap: WorkflowStore.QueueSettings,
+        completionCfg: WorkflowStore.CompletionConfig
+    ) {
+        workflowJob?.cancel()
+        paused.set(false)
+        queueRunning = true
+        activeQueueIndex = 0
+        activeQueueRound = 1
+        workflowStartMs = System.currentTimeMillis()
+        lastFlushMs = workflowStartMs
+        runKind = "queue"
+        lastRunStatus = "Starting ${snapshot.size} queued items..."
+        HumanWorkflows.clearSkipRequest()
+        updateForegroundText("Queue running (${snapshot.size} items)")
+        emitRunState()
+        workflowJob = serviceScope.launch {
+            try {
+                HumanWorkflows.runWorkflowQueue(this@JokerHidService, snapshot, settingsSnap, completionCfg) { prog ->
+                    activeQueueIndex = prog.stepIndex
+                    activeQueueRound = prog.round
+                    lastRunStatus = prog.statusText
+                    emitRunState()
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    ErrorLogger.report(
+                        this@JokerHidService,
+                        "QUEUE",
+                        "Workflow queue stopped by error",
+                        t.message ?: t.javaClass.simpleName,
+                        "Check Bluetooth connection and restart the queue."
+                    )
+                }
+            } finally {
+                sendReleaseAll()
+                val myJob = coroutineContext[Job]
+                if (workflowJob === myJob) {
+                    queueRunning = false
+                    activeQueueIndex = -1
+                    workflowStartMs = 0L
+                    runKind = "idle"
+                    updateForegroundText(
+                        if (isConnected()) "Connected to ${connectedHost?.name ?: "PC"} — Idle"
+                        else "Ready — Idle"
+                    )
+                    emitRunState()
+                }
+            }
+        }
+    }
+
+    fun startCatalogAction(
+        title: String,
+        payload: String,
+        isMousePattern: Boolean,
+        pressEnter: Boolean,
+        wpm: Int,
+        completionCfg: WorkflowStore.CompletionConfig
+    ) {
+        workflowJob?.cancel()
+        paused.set(false)
+        queueRunning = false
+        activeQueueIndex = -1
+        workflowStartMs = System.currentTimeMillis()
+        lastFlushMs = workflowStartMs
+        runKind = "catalog"
+        lastRunStatus = "Running '$title'..."
+        HumanWorkflows.clearSkipRequest()
+        updateForegroundText("Running: $title")
+        emitRunState()
+        workflowJob = serviceScope.launch {
+            try {
+                HumanWorkflows.runCatalogItemOnce(
+                    service = this@JokerHidService,
+                    title = title,
+                    payload = payload,
+                    isMousePattern = isMousePattern,
+                    pressEnter = pressEnter,
+                    wpm = wpm,
+                    repeatCount = 1,
+                    pauseBetweenSec = 1
+                ) { step ->
+                    updateRunStatus(step, "catalog")
+                }
+                if (completionCfg.action != WorkflowStore.CompletionAction.NONE) {
+                    HumanWorkflows.performCompletionAction(this@JokerHidService, completionCfg) { step ->
+                        updateRunStatus(step, "catalog")
+                    }
+                } else {
+                    updateRunStatus("Done: $title", "catalog")
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    ErrorLogger.report(
+                        this@JokerHidService,
+                        "CATALOG",
+                        "Workflow action failed",
+                        t.message ?: t.javaClass.simpleName,
+                        "Check Bluetooth connection and retry."
+                    )
+                }
+            } finally {
+                sendReleaseAll()
+                val myJob = coroutineContext[Job]
+                if (workflowJob === myJob) {
+                    workflowStartMs = 0L
+                    runKind = "idle"
+                    updateForegroundText(
+                        if (isConnected()) "Connected to ${connectedHost?.name ?: "PC"} — Idle"
+                        else "Ready — Idle"
+                    )
+                    emitRunState()
+                }
+            }
+        }
+    }
+
+    fun startScriptReplay(
+        title: String,
+        resolvedCode: String,
+        wpm: Int,
+        completionCfg: WorkflowStore.CompletionConfig
+    ) {
+        val (safeLines, blockedCount) = ScriptGuardrails.sanitizeScriptLines(resolvedCode)
+        if (safeLines.isEmpty()) {
+            updateRunStatus("Blocked by guardrails: no allowed terminal lines in '$title'.", "script")
+            return
+        }
+        val rows = safeLines.map { listOf(it) }
+        workflowJob?.cancel()
+        paused.set(false)
+        queueRunning = false
+        activeQueueIndex = -1
+        workflowStartMs = System.currentTimeMillis()
+        lastFlushMs = workflowStartMs
+        runKind = "script"
+        val prefix = if (blockedCount > 0) "($blockedCount unsafe skipped) " else ""
+        lastRunStatus = "${prefix}Running script: $title..."
+        updateForegroundText("Script: $title")
+        emitRunState()
+        workflowJob = serviceScope.launch {
+            try {
+                replayRowsToLaptop(
+                    rows = rows,
+                    columnMode = true,
+                    wpm = wpm,
+                    simulateTypos = false,
+                    countdownSec = 4,
+                    exactMode = true,
+                    skipComments = true
+                ) { msg ->
+                    updateRunStatus(msg, "script")
+                }
+                if (completionCfg.action != WorkflowStore.CompletionAction.NONE) {
+                    HumanWorkflows.performCompletionAction(this@JokerHidService, completionCfg) { step ->
+                        updateRunStatus(step, "script")
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    ErrorLogger.report(
+                        this@JokerHidService,
+                        "SCRIPT",
+                        "Script replay error",
+                        t.message ?: t.javaClass.simpleName,
+                        "Check Bluetooth connection and retry."
+                    )
+                }
+            } finally {
+                sendReleaseAll()
+                val myJob = coroutineContext[Job]
+                if (workflowJob === myJob) {
+                    workflowStartMs = 0L
+                    runKind = "idle"
+                    updateForegroundText(
+                        if (isConnected()) "Connected to ${connectedHost?.name ?: "PC"} — Idle"
+                        else "Ready — Idle"
+                    )
+                    emitRunState()
+                }
+            }
+        }
+    }
+
+    fun startFileReplay(
+        rows: List<List<String>>,
+        columnMode: Boolean,
+        wpm: Int,
+        simulateTypos: Boolean,
+        typoRatioPct: Int,
+        caseJumbleEnabled: Boolean,
+        caseJumbleRatioPct: Int,
+        countdownSec: Int,
+        exactMode: Boolean,
+        skipComments: Boolean
+    ) {
+        workflowJob?.cancel()
+        paused.set(false)
+        queueRunning = false
+        activeQueueIndex = -1
+        workflowStartMs = System.currentTimeMillis()
+        lastFlushMs = workflowStartMs
+        runKind = "replay"
+        lastRunStatus = "Starting file replay..."
+        updateForegroundText("File replay active")
+        emitRunState()
+        workflowJob = serviceScope.launch {
+            try {
+                replayRowsToLaptop(
+                    rows = rows,
+                    columnMode = columnMode,
+                    wpm = wpm,
+                    simulateTypos = simulateTypos,
+                    countdownSec = countdownSec,
+                    exactMode = exactMode,
+                    skipComments = skipComments,
+                    typoRatioPct = typoRatioPct,
+                    caseJumbleEnabled = caseJumbleEnabled,
+                    caseJumbleRatioPct = caseJumbleRatioPct
+                ) { msg ->
+                    updateRunStatus(msg, "replay")
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    ErrorLogger.report(
+                        this@JokerHidService,
+                        "REPLAY",
+                        "File replay error",
+                        t.message ?: t.javaClass.simpleName,
+                        "Check Bluetooth connection and retry."
+                    )
+                }
+            } finally {
+                sendReleaseAll()
+                val myJob = coroutineContext[Job]
+                if (workflowJob === myJob) {
+                    workflowStartMs = 0L
+                    runKind = "idle"
+                    updateForegroundText(
+                        if (isConnected()) "Connected to ${connectedHost?.name ?: "PC"} — Idle"
+                        else "Ready — Idle"
+                    )
+                    emitRunState()
+                }
+            }
+        }
     }
 
     fun setStatusListener(listener: (String, Boolean) -> Unit) {
@@ -651,12 +1050,52 @@ class JokerHidService : Service() {
         )
     }
 
+    /**
+     * Releases all keyboard modifiers/keys and mouse buttons so the laptop's
+     * physical keyboard & touchpad always stay responsive and never have stuck inputs.
+     */
+    fun sendReleaseAll() {
+        val host = connectedHost ?: return
+        val device = hidDevice ?: return
+        try {
+            device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, ByteArray(8))
+        } catch (_: Throwable) {
+        }
+        try {
+            device.sendReport(host, HidDescriptors.REPORT_ID_MOUSE, ByteArray(4))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private suspend fun paceHidBreath() {
+        val now = System.currentTimeMillis()
+        val gap = now - lastHidReportMs
+        if (gap in 0 until HID_MIN_GAP_MS) {
+            delay(HID_MIN_GAP_MS - gap)
+        }
+        lastHidReportMs = System.currentTimeMillis()
+        if (lastFlushMs > 0L && (lastHidReportMs - lastFlushMs) >= HID_FLUSH_INTERVAL_MS) {
+            lastFlushMs = lastHidReportMs
+            sendReleaseAll()
+            delay(180L)
+        }
+    }
+
     fun isPaused(): Boolean = paused.get()
 
     fun setPaused(shouldPause: Boolean) {
         paused.set(shouldPause)
-        val label = if (shouldPause) "Paused" else if (isConnected()) "Connected to ${connectedHost?.name ?: "PC"}" else "Ready"
+        if (shouldPause) {
+            sendReleaseAll()
+        }
+        val label = when {
+            shouldPause -> "Paused — PC keyboard/touchpad clear"
+            isWorkflowRunning() -> "Running — background active"
+            isConnected() -> "Connected to ${connectedHost?.name ?: "PC"}"
+            else -> "Ready"
+        }
         updateForegroundText(label)
+        emitRunState()
     }
 
     fun togglePause(): Boolean {
@@ -687,49 +1126,51 @@ class JokerHidService : Service() {
 
         var sentX = 0
         var sentY = 0
-        for (i in 1..steps) {
-            waitIfPaused()
-            val rawT = i.toFloat() / steps
-            // Cubic ease-in-out (smoothstep)
-            val t = rawT * rawT * (3f - 2f * rawT)
-            val u = 1f - t
-            val bx = (3f * u * u * t * c1x) + (3f * u * t * t * c2x) + (t * t * t * overX)
-            val by = (3f * u * u * t * c1y) + (3f * u * t * t * c2y) + (t * t * t * overY)
-            // Subtle hand micro-jitter in middle of travel
-            val jitterX = if (i in 2 until steps - 1 && Random.nextInt(100) < 35) Random.nextInt(-1, 2) else 0
-            val jitterY = if (i in 2 until steps - 1 && Random.nextInt(100) < 35) Random.nextInt(-1, 2) else 0
-            val targetX = (bx + jitterX).toInt()
-            val targetY = (by + jitterY).toInt()
-            val stepDx = (targetX - sentX).coerceIn(-127, 127)
-            val stepDy = (targetY - sentY).coerceIn(-127, 127)
-            if (stepDx != 0 || stepDy != 0) {
-                sendMouseReport(0, stepDx, stepDy, 0)
-                sentX += stepDx
-                sentY += stepDy
-            }
-            val sleepMs = if (rawT < 0.2f || rawT > 0.8f) Random.nextLong(14, 28) else Random.nextLong(7, 17)
-            delay(sleepMs)
-        }
-
-        // Settle back smoothly if we overshot
-        if (willOvershoot) {
-            delay(Random.nextLong(40, 100))
-            val corrSteps = 5
-            val startX = sentX
-            val startY = sentY
-            for (j in 1..corrSteps) {
-                val t = j.toFloat() / corrSteps
-                val tx = (startX + (totalDx - startX) * t).toInt()
-                val ty = (startY + (totalDy - startY) * t).toInt()
-                val dx = (tx - sentX).coerceIn(-127, 127)
-                val dy = (ty - sentY).coerceIn(-127, 127)
-                if (dx != 0 || dy != 0) {
-                    sendMouseReport(0, dx, dy, 0)
-                    sentX += dx
-                    sentY += dy
+        try {
+            for (i in 1..steps) {
+                waitIfPaused()
+                paceHidBreath()
+                val rawT = i.toFloat() / steps
+                val t = rawT * rawT * (3f - 2f * rawT)
+                val u = 1f - t
+                val bx = (3f * u * u * t * c1x) + (3f * u * t * t * c2x) + (t * t * t * overX)
+                val by = (3f * u * u * t * c1y) + (3f * u * t * t * c2y) + (t * t * t * overY)
+                val jitterX = if (i in 2 until steps - 1 && Random.nextInt(100) < 35) Random.nextInt(-1, 2) else 0
+                val jitterY = if (i in 2 until steps - 1 && Random.nextInt(100) < 35) Random.nextInt(-1, 2) else 0
+                val targetX = (bx + jitterX).toInt()
+                val targetY = (by + jitterY).toInt()
+                val stepDx = (targetX - sentX).coerceIn(-127, 127)
+                val stepDy = (targetY - sentY).coerceIn(-127, 127)
+                if (stepDx != 0 || stepDy != 0) {
+                    sendMouseReport(0, stepDx, stepDy, 0)
+                    sentX += stepDx
+                    sentY += stepDy
                 }
-                delay(Random.nextLong(12, 24))
+                val sleepMs = if (rawT < 0.2f || rawT > 0.8f) Random.nextLong(16, 30) else Random.nextLong(9, 19)
+                delay(sleepMs)
             }
+
+            if (willOvershoot) {
+                delay(Random.nextLong(40, 100))
+                val corrSteps = 5
+                val startX = sentX
+                val startY = sentY
+                for (j in 1..corrSteps) {
+                    val t = j.toFloat() / corrSteps
+                    val tx = (startX + (totalDx - startX) * t).toInt()
+                    val ty = (startY + (totalDy - startY) * t).toInt()
+                    val dx = (tx - sentX).coerceIn(-127, 127)
+                    val dy = (ty - sentY).coerceIn(-127, 127)
+                    if (dx != 0 || dy != 0) {
+                        sendMouseReport(0, dx, dy, 0)
+                        sentX += dx
+                        sentY += dy
+                    }
+                    delay(Random.nextLong(14, 26))
+                }
+            }
+        } finally {
+            sendMouseReport(0, 0, 0, 0)
         }
     }
 
@@ -871,6 +1312,7 @@ class JokerHidService : Service() {
         val host = connectedHost ?: return
         val device = hidDevice ?: return
         try {
+            paceHidBreath()
             if (modifiers != 0.toByte()) {
                 device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, byteArrayOf(modifiers, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
                 delay(Random.nextLong(16, 26))
@@ -884,38 +1326,77 @@ class JokerHidService : Service() {
                 delay(Random.nextLong(12, 20))
             }
             sendReleaseReliableSuspend(host, device)
-            // Extra gap after Shift chords prevents Windows from inverting the next character's case
             delay(if (modifiers != 0.toByte()) Random.nextLong(40, 56) else Random.nextLong(24, 38))
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             reportSendFailure("keyboard", t.message ?: t.javaClass.simpleName)
+        } finally {
+            try {
+                device.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, ByteArray(8))
+            } catch (_: Throwable) {
+            }
         }
     }
 
+    private fun nearbyKey(ch: Char): Char {
+        val neighbors = mapOf(
+            'a' to "sq", 'b' to "vn", 'c' to "xv", 'd' to "sf", 'e' to "wr",
+            'f' to "dg", 'g' to "fh", 'h' to "gj", 'i' to "uo", 'j' to "hk",
+            'k' to "jl", 'l' to "k;", 'm' to "n,", 'n' to "bm", 'o' to "ip",
+            'p' to "o[", 'q' to "wa", 'r' to "et", 's' to "ad", 't' to "ry",
+            'u' to "yi", 'v' to "cb", 'w' to "qe", 'x' to "zc", 'y' to "tu",
+            'z' to "x"
+        )
+        val pool = neighbors[ch.lowercaseChar()] ?: return ch
+        val pick = pool[Random.nextInt(pool.length)]
+        return if (ch.isUpperCase()) pick.uppercaseChar() else pick
+    }
+
     /**
-     * Clean, exact Bluetooth HID typing with smooth human burst pacing:
-     * - Automatically turns Windows Caps Lock OFF when detected via HID LED report.
-     * - Zero simulated typos or swapped/mixed characters.
-     * - Uses clean modifier-first/key-first sequencing so Shift never bleeds into the next key.
-     * - Reliably releases every key (no stuck repeating keys).
+     * Bluetooth HID typing with smooth human burst pacing plus optional:
+     * - Jumbled capitals/lowercase at [caseJumbleRatioPct]% (disabled when [exactMode] is true)
+     * - Realistic adjacent-key typos + Backspace fix at [typoRatioPct]% (disabled when [exactMode] is true)
+     * - Automatic Caps Lock OFF guard via HID LED report and guaranteed key release.
      */
     suspend fun typeTextHuman(
         text: String,
         wpm: Int = 48,
-        @Suppress("UNUSED_PARAMETER") simulateTypos: Boolean = false,
-        @Suppress("UNUSED_PARAMETER") exactMode: Boolean = true,
+        simulateTypos: Boolean = false,
+        exactMode: Boolean = true,
+        typoRatioPct: Int = 4,
+        caseJumbleEnabled: Boolean = false,
+        caseJumbleRatioPct: Int = 8,
         onCharTyped: ((Int) -> Unit)? = null
     ) {
         ensureCapsLockOff()
         val safeWpm = wpm.coerceIn(18, 120)
         val baseMs = 60000L / (safeWpm * 5)
+        val effectiveTypoPct = if (simulateTypos && !exactMode) typoRatioPct.coerceIn(0, 30) else 0
+        val effectiveJumblePct = if (caseJumbleEnabled && !exactMode) caseJumbleRatioPct.coerceIn(0, 40) else 0
         var typed = 0
         var burstCount = 0
         var prevCode: Byte = 0
         var prevShift = false
         for (ch in text) {
             waitIfPaused()
-            val map = HidDescriptors.mapChar(ch) ?: continue
-            // Clean settle delay when repeating a key or switching uppercase/lowercase Shift state
+            val outChar = if (effectiveJumblePct > 0 && ch.isLetter() && Random.nextInt(100) < effectiveJumblePct) {
+                if (ch.isUpperCase()) ch.lowercaseChar() else ch.uppercaseChar()
+            } else {
+                ch
+            }
+
+            if (effectiveTypoPct > 0 && ch.isLetter() && Random.nextInt(100) < effectiveTypoPct) {
+                val wrongChar = nearbyKey(outChar)
+                val wrongMap = HidDescriptors.mapChar(wrongChar)
+                if (wrongMap != null && wrongChar != outChar) {
+                    sendKeySuspend(wrongMap.code, if (wrongMap.shift) HidDescriptors.MOD_LEFT_SHIFT else 0)
+                    delay(Random.nextLong(140, 290))
+                    sendKeySuspend(HidDescriptors.KEY_BACKSPACE)
+                    delay(Random.nextLong(90, 190))
+                }
+            }
+
+            val map = HidDescriptors.mapChar(outChar) ?: continue
             if (map.code == prevCode || map.shift != prevShift) {
                 delay(38L)
             }
@@ -927,7 +1408,6 @@ class JokerHidService : Service() {
             burstCount++
             onCharTyped?.invoke(typed)
 
-            // Smooth burst pacing inside words, natural pauses after words/sentences
             var d = Random.nextLong(max(45L, (baseMs * 0.58).toLong()), max(95L, (baseMs * 1.15).toLong()))
             when (ch) {
                 ' ' -> {
@@ -1005,6 +1485,9 @@ class JokerHidService : Service() {
         countdownSec: Int,
         exactMode: Boolean = false,
         skipComments: Boolean = false,
+        typoRatioPct: Int = 4,
+        caseJumbleEnabled: Boolean = false,
+        caseJumbleRatioPct: Int = 8,
         onProgress: (String) -> Unit
     ) {
         paused.set(false)
@@ -1029,46 +1512,71 @@ class JokerHidService : Service() {
         val totalChars = FileReplayEngine.countChars(filteredRows).coerceAtLeast(1)
         var charsSoFar = 0
 
-        for ((rIdx, row) in filteredRows.withIndex()) {
-            waitIfPaused()
-            if (columnMode) {
-                val line = row.joinToString(" | ")
-                val preview = line.take(36)
-                onProgress("Line ${rIdx + 1}/${filteredRows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
-                if (line.isNotEmpty()) {
-                    val isFormula = line.trimStart().startsWith("=")
-                    typeTextHuman(line, wpm, simulateTypos, exactMode = exactMode || isFormula) {
-                        charsSoFar++
-                        if (charsSoFar % 6 == 0 || charsSoFar == totalChars) {
-                            onProgress("Line ${rIdx + 1}/${filteredRows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
-                        }
+        try {
+            for ((rIdx, row) in filteredRows.withIndex()) {
+                waitIfPaused()
+                if (columnMode) {
+                    val line = row.joinToString(" | ")
+                    val guard = ScriptGuardrails.validate(line)
+                    if (!guard.allowed) {
+                        onProgress("Skipped line ${rIdx + 1}: ${guard.reason}")
+                        continue
                     }
-                }
-                sendKeySuspend(HidDescriptors.KEY_ENTER)
-                delay(Random.nextLong(180, 380))
-            } else {
-                for ((cIdx, cellText) in row.withIndex()) {
-                    val preview = cellText.take(30)
-                    onProgress("Row ${rIdx + 1}/${filteredRows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
-                    if (cellText.isNotEmpty()) {
-                        val isFormula = cellText.trimStart().startsWith("=")
-                        typeTextHuman(cellText, wpm, simulateTypos, exactMode = exactMode || isFormula) {
+                    val preview = line.take(36)
+                    onProgress("Line ${rIdx + 1}/${filteredRows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                    if (line.isNotEmpty()) {
+                        val isFormula = line.trimStart().startsWith("=")
+                        typeTextHuman(
+                            line,
+                            wpm,
+                            simulateTypos = !isFormula && simulateTypos,
+                            exactMode = exactMode || isFormula,
+                            typoRatioPct = typoRatioPct,
+                            caseJumbleEnabled = !isFormula && caseJumbleEnabled,
+                            caseJumbleRatioPct = caseJumbleRatioPct
+                        ) {
                             charsSoFar++
                             if (charsSoFar % 6 == 0 || charsSoFar == totalChars) {
-                                onProgress("Row ${rIdx + 1}/${filteredRows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                                onProgress("Line ${rIdx + 1}/${filteredRows.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
                             }
                         }
                     }
-                    if (cIdx < row.lastIndex) {
-                        sendKeySuspend(HidDescriptors.KEY_TAB)
-                        delay(Random.nextLong(125, 290))
+                    sendKeySuspend(HidDescriptors.KEY_ENTER)
+                    delay(Random.nextLong(180, 380))
+                } else {
+                    for ((cIdx, cellText) in row.withIndex()) {
+                        val preview = cellText.take(30)
+                        onProgress("Row ${rIdx + 1}/${filteredRows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                        if (cellText.isNotEmpty()) {
+                            val isFormula = cellText.trimStart().startsWith("=")
+                            typeTextHuman(
+                                cellText,
+                                wpm,
+                                simulateTypos = !isFormula && simulateTypos,
+                                exactMode = exactMode || isFormula,
+                                typoRatioPct = typoRatioPct,
+                                caseJumbleEnabled = !isFormula && caseJumbleEnabled,
+                                caseJumbleRatioPct = caseJumbleRatioPct
+                            ) {
+                                charsSoFar++
+                                if (charsSoFar % 6 == 0 || charsSoFar == totalChars) {
+                                    onProgress("Row ${rIdx + 1}/${filteredRows.size}, Col ${cIdx + 1}/${row.size} · ${(charsSoFar * 100 / totalChars)}% — \"$preview\"")
+                                }
+                            }
+                        }
+                        if (cIdx < row.lastIndex) {
+                            sendKeySuspend(HidDescriptors.KEY_TAB)
+                            delay(Random.nextLong(125, 290))
+                        }
                     }
+                    sendKeySuspend(HidDescriptors.KEY_ENTER)
+                    delay(Random.nextLong(190, 420))
                 }
-                sendKeySuspend(HidDescriptors.KEY_ENTER)
-                delay(Random.nextLong(190, 420))
             }
+            onProgress("Done! Typed all ${filteredRows.size} line(s) cleanly from your phone.")
+        } finally {
+            sendReleaseAll()
         }
-        onProgress("Done! Typed all ${filteredRows.size} line(s) cleanly from your phone.")
     }
 
     private fun notifyStatus(message: String, connected: Boolean) {
@@ -1084,12 +1592,35 @@ class JokerHidService : Service() {
                 NotificationChannel(channelId, "Joker Bluetooth HID", NotificationManager.IMPORTANCE_LOW)
             )
         }
-        return NotificationCompat.Builder(this, channelId)
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(this, 10, openIntent, piFlags)
+        val builder = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Joker BT Active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(openPi)
             .setOngoing(true)
-            .build()
+
+        if (isWorkflowRunning()) {
+            val pauseIntent = Intent(this, JokerHidService::class.java).setAction(ACTION_PAUSE_TOGGLE)
+            val pausePi = PendingIntent.getService(this, 11, pauseIntent, piFlags)
+            val stopIntent = Intent(this, JokerHidService::class.java).setAction(ACTION_STOP)
+            val stopPi = PendingIntent.getService(this, 12, stopIntent, piFlags)
+            builder.addAction(
+                android.R.drawable.ic_media_pause,
+                if (paused.get()) "Resume" else "Pause",
+                pausePi
+            )
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "STOP",
+                stopPi
+            )
+        }
+        return builder.build()
     }
 
     private fun startForegroundWithNotification(text: String) {

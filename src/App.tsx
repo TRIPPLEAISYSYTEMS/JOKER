@@ -1,805 +1,326 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Code2, FileSpreadsheet, HelpCircle, Home, Moon, Settings, Smartphone, Sun } from 'lucide-react';
-import { ActivitySimulator } from './components/ActivitySimulator';
-import { BridgeSetup } from './components/BridgeSetup';
-import { CardDeckWallpaper } from './components/CardDeckWallpaper';
-import { FileReplay } from './components/FileReplay';
-import { OfflineIndicator } from './components/OfflineIndicator';
-import { OnboardingModal } from './components/OnboardingModal';
-import { PairingModal } from './components/PairingModal';
-import { PhoneRemote } from './components/PhoneRemote';
-import { PWAInstallButton } from './components/PWAInstallButton';
-import { ScriptStudio } from './components/ScriptStudio';
-import { DEFAULT_WORKFLOWS, SettingsView } from './components/SettingsView';
-import { IncomingRelayEvent, useRelaySocket } from './hooks/useRelaySocket';
-import { generateClientRoomCode, isLikelyStaticHost } from './scripts/bridge';
-import { DEFAULT_SIM_CONFIG } from './scripts/library';
-import { AccentTheme, ActivityEvent, AppTab, PreferredWorkflow, SimulatorConfig, ThemeMode } from './types';
+import {useEffect, useState} from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  Layers,
+  Moon,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  Terminal,
+} from 'lucide-react';
 
-function safeGetStorage(key: string): string {
+interface ApkManifest {
+  versionCode: number;
+  versionName: string;
+  minAndroidApi?: number;
+  publishedAt?: string;
+  apkUrl?: string;
+  sha256?: string;
+  notes?: string;
+}
+
+interface AddonSummary {
+  id: string;
+  name: string;
+  version: string;
+  category: string;
+  description: string;
+  author?: string;
+  packUrl: string;
+  itemCount?: number;
+}
+
+interface AddonIndex {
+  updatedAt?: string;
+  addons: AddonSummary[];
+}
+
+function safeHttpsUrl(raw?: string): string | null {
+  if (!raw) return null;
   try {
-    return localStorage.getItem(key) || '';
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
   } catch {
-    return '';
+    return null;
   }
-}
-
-function safeSetStorage(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // ignore storage errors in restricted iframes / private mode
-  }
-}
-
-function isValidRelayParam(raw: string): boolean {
-  if (!raw || raw.length > 300) return false;
-  if (/[\s"'`$;<>\\]/.test(raw)) return false;
-  if (/^(https?|wss?):\/\//i.test(raw)) {
-    try {
-      const u = new URL(raw);
-      return u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'ws:' || u.protocol === 'wss:';
-    } catch {
-      return false;
-    }
-  }
-  return /^[a-zA-Z0-9.-]+(:\d{1,5})?(\/[a-zA-Z0-9/_-]*)?$/.test(raw);
-}
-
-function readInitialParams(): { mode: 'desktop' | 'remote'; code: string; relay: string } {
-  const params = new URLSearchParams(window.location.search);
-  const rawMode = params.get('mode');
-  const rawCode = (params.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const savedCode = safeGetStorage('keyglide_room_code').toUpperCase();
-  const rawRelay = (params.get('relay') || '').trim();
-  const validRawRelay = isValidRelayParam(rawRelay) ? rawRelay : '';
-  const savedRelay = safeGetStorage('keyglide_relay_url').trim();
-  const validSavedRelay = isValidRelayParam(savedRelay) ? savedRelay : '';
-  return {
-    mode: rawMode === 'remote' ? 'remote' : 'desktop',
-    code: rawCode.length >= 4 ? rawCode : savedCode.length >= 4 ? savedCode : '',
-    relay: validRawRelay || validSavedRelay,
-  };
-}
-
-function readInitialTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem('keyglide_theme');
-    if (saved === 'dark' || saved === 'light') return saved;
-  } catch {
-    // ignore
-  }
-  return 'dark';
-}
-
-function readInitialAccent(): AccentTheme {
-  try {
-    const saved = localStorage.getItem('keyglide_accent');
-    if (saved === 'joker' || saved === 'cyan' || saved === 'crimson' || saved === 'emerald') {
-      return saved;
-    }
-  } catch {
-    // ignore
-  }
-  return 'joker';
-}
-
-function readInitialWorkflows(): PreferredWorkflow[] {
-  try {
-    const raw = localStorage.getItem('keyglide_workflows_v1');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_WORKFLOWS;
-}
-
-function readInitialSimConfig(): SimulatorConfig {
-  try {
-    const raw = localStorage.getItem('keyglide_sim_config_v2');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_SIM_CONFIG,
-        ...parsed,
-        simulateTypos: false,
-        playlist:
-          Array.isArray(parsed.playlist) && parsed.playlist.length > 0
-            ? parsed.playlist
-            : DEFAULT_SIM_CONFIG.playlist,
-      };
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_SIM_CONFIG;
 }
 
 export default function App() {
-  const initial = readInitialParams();
-  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
-  const [accent, setAccent] = useState<AccentTheme>(readInitialAccent);
-  const [workflows, setWorkflows] = useState<PreferredWorkflow[]>(readInitialWorkflows);
-  const [activeWorkflowId, setActiveWorkflowId] = useState<string>(
-    () => safeGetStorage('keyglide_active_workflow_id') || readInitialWorkflows()[0].id
-  );
-  const [standaloneRemote, setStandaloneRemote] = useState(initial.mode === 'remote');
-  const [activeTab, setActiveTab] = useState<AppTab>(
-    initial.mode === 'remote' ? 'remote' : 'simulator'
-  );
-  const [roomCode, setRoomCode] = useState<string>(initial.code);
-  const [relayUrl, setRelayUrl] = useState<string>(initial.relay);
-  const [pairModalOpen, setPairModalOpen] = useState(false);
-  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
-    try {
-      return !localStorage.getItem('joker_onboarding_done_v1');
-    } catch {
-      return false;
-    }
-  });
+  const [dark, setDark] = useState(true);
+  const [manifest, setManifest] = useState<ApkManifest | null>(null);
+  const [addons, setAddons] = useState<AddonSummary[]>([]);
+  const [addonsUpdatedAt, setAddonsUpdatedAt] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
-  const handleCloseOnboarding = useCallback(() => {
-    setOnboardingOpen(false);
-    try {
-      localStorage.setItem('joker_onboarding_done_v1', '1');
-    } catch {
-      // ignore
-    }
-  }, []);
+  const hubUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname.replace(/\/$/, '')}`
+      : 'https://tripple-ai-systems.github.io/joker-bt';
 
   useEffect(() => {
-    try {
-      if (relayUrl) {
-        localStorage.setItem('keyglide_relay_url', relayUrl);
-      } else {
-        localStorage.removeItem('keyglide_relay_url');
+    document.documentElement.classList.toggle('dark', dark);
+  }, [dark]);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        const [mRes, aRes] = await Promise.all([
+          fetch('./apk/manifest.json', {cache: 'no-store'}),
+          fetch('./apk/addons/index.json', {cache: 'no-store'}),
+        ]);
+        if (!mRes.ok || !aRes.ok) {
+          throw new Error('Could not read APK manifest or add-on index.');
+        }
+        const mData = (await mRes.json()) as ApkManifest;
+        const aData = (await aRes.json()) as AddonIndex;
+        if (!active) return;
+        setManifest(mData);
+        setAddons(Array.isArray(aData.addons) ? aData.addons : []);
+        setAddonsUpdatedAt(aData.updatedAt || '');
+      } catch (err) {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to load release metadata.');
       }
-    } catch {
-      // ignore
     }
-  }, [relayUrl]);
-
-  const [simConfig, setSimConfig] = useState<SimulatorConfig>(readInitialSimConfig);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('keyglide_sim_config_v2', JSON.stringify(simConfig));
-    } catch {
-      // ignore
-    }
-  }, [simConfig]);
-  const [localSimRunning, setLocalSimRunning] = useState(false);
-  const [replayRunning, setReplayRunning] = useState(false);
-  const [scriptRunning, setScriptRunning] = useState(false);
-  const [deckWallpaperEnabled, setDeckWallpaperEnabled] = useState<boolean>(() => {
-    return safeGetStorage('joker_deck_wallpaper_v1') !== '0';
-  });
-  const [deckWallpaperPreview, setDeckWallpaperPreview] = useState(false);
-  const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
-  const [trail, setTrail] = useState<Array<{ x: number; y: number }>>([{ x: 0.5, y: 0.5 }]);
-  const [scrollOffset, setScrollOffset] = useState(0);
-  const [activeKeyLabel, setActiveKeyLabel] = useState('');
-  const [typedLine, setTypedLine] = useState('');
-  const [events, setEvents] = useState<ActivityEvent[]>([]);
-  const [remoteRipple, setRemoteRipple] = useState<{
-    id: number;
-    x: number;
-    y: number;
-    button: string;
-  } | null>(null);
-
-  const keyClearTimerRef = useRef<number | null>(null);
-  const scriptRunTimerRef = useRef<number | null>(null);
-  const rippleIdRef = useRef(1);
-  const eventIdRef = useRef(1);
-
-  useEffect(() => {
+    load();
     return () => {
-      if (keyClearTimerRef.current !== null) {
-        window.clearTimeout(keyClearTimerRef.current);
-        keyClearTimerRef.current = null;
-      }
-      if (scriptRunTimerRef.current !== null) {
-        window.clearTimeout(scriptRunTimerRef.current);
-        scriptRunTimerRef.current = null;
-      }
+      active = false;
     };
   }, []);
 
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+  const downloadUrl = safeHttpsUrl(manifest?.apkUrl);
+
+  async function handleCopyHubUrl() {
     try {
-      localStorage.setItem('keyglide_theme', theme);
+      await navigator.clipboard.writeText(hubUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 1800);
     } catch {
-      // ignore
+      setCopiedUrl(false);
     }
-  }, [theme]);
-
-  useEffect(() => {
-    document.documentElement.dataset.accent = accent;
-    try {
-      localStorage.setItem('keyglide_accent', accent);
-    } catch {
-      // ignore
-    }
-  }, [accent]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('keyglide_workflows_v1', JSON.stringify(workflows));
-    } catch {
-      // ignore
-    }
-  }, [workflows]);
-
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, []);
-
-  const handleUseWorkflow = useCallback((wf: PreferredWorkflow, goHome = false) => {
-    setActiveWorkflowId(wf.id);
-    try {
-      localStorage.setItem('keyglide_active_workflow_id', wf.id);
-    } catch {
-      // ignore
-    }
-    setSimConfig((prev) => ({
-      ...prev,
-      mode: wf.mode,
-      intervalMinSec: wf.intervalMinSec,
-      intervalMaxSec: wf.intervalMaxSec,
-      durationMinutes: wf.durationMinutes,
-      typingWpm: wf.typingWpm,
-      simulateTypos: false,
-      readingPauses: wf.readingPauses,
-      scheduleEnabled: wf.scheduleEnabled,
-    }));
-    if (goHome) setActiveTab('simulator');
-  }, []);
-
-  const handleUpsertWorkflow = useCallback((wf: PreferredWorkflow) => {
-    const cleanWf: PreferredWorkflow = { ...wf, simulateTypos: false };
-    setWorkflows((prev) => {
-      const idx = prev.findIndex((item) => item.id === cleanWf.id);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = cleanWf;
-        return copy;
-      }
-      return [...prev, cleanWf];
-    });
-    setActiveWorkflowId(cleanWf.id);
-  }, []);
-
-  const handleDeleteWorkflow = useCallback((id: string) => {
-    const filtered = workflows.filter((item) => item.id !== id);
-    const next = filtered.length > 0 ? filtered : DEFAULT_WORKFLOWS;
-    setWorkflows(next);
-    if (activeWorkflowId === id) {
-      setActiveWorkflowId(next[0].id);
-      safeSetStorage('keyglide_active_workflow_id', next[0].id);
-    }
-  }, [workflows, activeWorkflowId]);
-
-  const handleResetWorkflows = useCallback(() => {
-    setWorkflows(DEFAULT_WORKFLOWS);
-    handleUseWorkflow(DEFAULT_WORKFLOWS[0], false);
-  }, [handleUseWorkflow]);
-
-  const fetchNewCode = useCallback(async () => {
-    if (isLikelyStaticHost()) {
-      const generated = generateClientRoomCode();
-      setRoomCode(generated);
-      safeSetStorage('keyglide_room_code', generated);
-      return;
-    }
-    try {
-      const res = await fetch('/api/session/new');
-      if (!res.ok) throw new Error('no backend');
-      const data = await res.json();
-      if (data.code) {
-        setRoomCode(data.code);
-        safeSetStorage('keyglide_room_code', data.code);
-        return;
-      }
-    } catch {
-      // Static / offline fallback
-    }
-    const fallback = generateClientRoomCode();
-    setRoomCode(fallback);
-    safeSetStorage('keyglide_room_code', fallback);
-  }, []);
-
-  useEffect(() => {
-    if (!roomCode) {
-      fetchNewCode();
-    } else {
-      safeSetStorage('keyglide_room_code', roomCode);
-    }
-  }, [roomCode, fetchNewCode]);
-
-  const pushEvent = useCallback(
-    (source: ActivityEvent['source'], kind: ActivityEvent['kind'], summary: string) => {
-      if (!summary) return;
-      const entry: ActivityEvent = {
-        id: `ev-${eventIdRef.current++}`,
-        ts: Date.now(),
-        source,
-        kind,
-        summary,
-      };
-      setEvents((prev) => [entry, ...prev.slice(0, 49)]);
-    },
-    []
-  );
-
-  const flashKeyLabel = useCallback((label: string) => {
-    setActiveKeyLabel(label);
-    if (keyClearTimerRef.current !== null) {
-      window.clearTimeout(keyClearTimerRef.current);
-    }
-    keyClearTimerRef.current = window.setTimeout(() => {
-      setActiveKeyLabel('');
-    }, 1800);
-  }, []);
-
-  const handleIncomingRelay = useCallback(
-    (ev: IncomingRelayEvent) => {
-      if (ev.type === 'sim:state' && typeof ev.running === 'boolean') {
-        setLocalSimRunning(ev.running);
-        pushEvent(
-          'phone',
-          'state',
-          ev.running ? 'Simulator started remotely' : 'Simulator paused remotely'
-        );
-        return;
-      }
-
-      if (ev.type === 'script:run' && ev.title) {
-        pushEvent('script', 'state', `Remote script sent: ${ev.title}`);
-        return;
-      }
-
-      if (ev.type === 'mouse:move' && typeof ev.cursorX === 'number' && typeof ev.cursorY === 'number') {
-        const next = { x: ev.cursorX, y: ev.cursorY };
-        setCursor(next);
-        setTrail((prev) => [...prev.slice(-34), next]);
-        return;
-      }
-
-      if (ev.type === 'mouse:abs' && typeof ev.x === 'number' && typeof ev.y === 'number') {
-        const next = { x: Math.max(0, Math.min(1, ev.x)), y: Math.max(0, Math.min(1, ev.y)) };
-        setCursor(next);
-        setTrail((prev) => [...prev.slice(-34), next]);
-        return;
-      }
-
-      if (ev.type === 'mouse:click') {
-        if (ev.state === 'down' || ev.state === 'up') {
-          pushEvent('phone', 'click', ev.state === 'down' ? 'Drag lock engaged' : 'Drag lock released');
-          return;
-        }
-        const x = typeof ev.cursorX === 'number' ? ev.cursorX : 0.5;
-        const y = typeof ev.cursorY === 'number' ? ev.cursorY : 0.5;
-        const id = rippleIdRef.current++;
-        const btn = ev.button || 'left';
-        setRemoteRipple({ id, x, y, button: btn });
-        window.setTimeout(() => {
-          setRemoteRipple((prev) => (prev?.id === id ? null : prev));
-        }, 520);
-        pushEvent('phone', 'click', `${ev.double ? 'Double ' : ''}${btn} click from phone`);
-        return;
-      }
-
-      if (ev.type === 'mouse:scroll') {
-        const dy = Math.round(ev.dy || 0);
-        setScrollOffset((prev) => prev + dy);
-        pushEvent('phone', 'scroll', `Scrolled ${dy > 0 ? 'down' : 'up'} (${Math.abs(dy)})`);
-        return;
-      }
-
-      if (ev.type === 'key:press' && ev.key) {
-        const combo =
-          ev.modifiers && ev.modifiers.length > 0
-            ? `${ev.modifiers.join('+')}+${ev.key}`
-            : ev.key;
-        flashKeyLabel(combo);
-        pushEvent('phone', 'key', `Shortcut ${combo}`);
-        if (ev.key === 'Enter') {
-          setTypedLine('');
-        } else if (ev.key === 'Backspace') {
-          setTypedLine((prev) => prev.slice(0, -1));
-        }
-        return;
-      }
-
-      if (ev.type === 'key:text' && ev.text) {
-        setTypedLine((prev) => (ev.text!.length === 1 ? prev + ev.text : ev.text!));
-        flashKeyLabel(`"${ev.text.slice(0, 14)}${ev.text.length > 14 ? '…' : ''}"`);
-        pushEvent('phone', 'text', `Typed: ${ev.text}`);
-      }
-    },
-    [pushEvent, flashKeyLabel]
-  );
-
-  const socketRole = standaloneRemote || activeTab === 'remote' ? 'phone' : 'laptop';
-  const { connected, staticOffline, presence, simRunning, send } = useRelaySocket({
-    code: roomCode,
-    role: socketRole,
-    relayUrl,
-    onEvent: handleIncomingRelay,
-  });
-
-  useEffect(() => {
-    setLocalSimRunning(simRunning);
-  }, [simRunning]);
-
-  const handleSetSimRunning = useCallback(
-    (next: boolean) => {
-      setLocalSimRunning(next);
-      send({ type: 'sim:state', running: next });
-    },
-    [send]
-  );
-
-  const handleRunRemoteScript = useCallback(
-    (script: { title: string; language: 'powershell' | 'vba' | 'bat'; code: string }) => {
-      const ok = send({
-        type: 'script:run',
-        title: script.title,
-        language: script.language,
-        code: script.code,
-      });
-      if (ok) {
-        pushEvent('script', 'state', `Sent to Windows bridge: ${script.title}`);
-        setScriptRunning(true);
-        if (scriptRunTimerRef.current !== null) {
-          window.clearTimeout(scriptRunTimerRef.current);
-        }
-        scriptRunTimerRef.current = window.setTimeout(() => {
-          setScriptRunning(false);
-        }, 16000);
-      }
-      return ok;
-    },
-    [send, pushEvent]
-  );
-
-  const handleToggleDeckWallpaper = useCallback(() => {
-    setDeckWallpaperEnabled((prev) => {
-      const next = !prev;
-      safeSetStorage('joker_deck_wallpaper_v1', next ? '1' : '0');
-      if (!next) setDeckWallpaperPreview(false);
-      return next;
-    });
-  }, []);
-
-  const handleToggleDeckPreview = useCallback(() => {
-    setDeckWallpaperEnabled(true);
-    safeSetStorage('joker_deck_wallpaper_v1', '1');
-    setDeckWallpaperPreview((prev) => !prev);
-  }, []);
-
-  const handleLocalCursorStep = useCallback(
-    (
-      pos: { x: number; y: number },
-      source: 'simulator',
-      kind: 'move' | 'click' | 'scroll' | 'key',
-      summary: string,
-      extra?: { button?: 'left' | 'right' | 'middle'; dy?: number; key?: string }
-    ) => {
-      setCursor(pos);
-      setTrail((prev) => [...prev.slice(-34), pos]);
-
-      if (kind === 'scroll' && typeof extra?.dy === 'number') {
-        setScrollOffset((prev) => prev + extra.dy!);
-      }
-      if (kind === 'key' && extra?.key) {
-        flashKeyLabel(extra.key);
-      }
-      if (summary) {
-        pushEvent(source, kind, summary);
-      }
-
-      if (simConfig.forwardToBridge) {
-        if (kind === 'move') {
-          send({ type: 'mouse:abs', x: pos.x, y: pos.y });
-        } else if (kind === 'click') {
-          send({ type: 'mouse:click', button: extra?.button || 'left' });
-        } else if (kind === 'scroll' && typeof extra?.dy === 'number') {
-          send({ type: 'mouse:scroll', dx: 0, dy: extra.dy });
-        } else if (kind === 'key' && extra?.key) {
-          send({ type: 'key:press', key: extra.key });
-        }
-      }
-    },
-    [flashKeyLabel, pushEvent, send, simConfig.forwardToBridge]
-  );
-
-  if (standaloneRemote) {
-    return (
-      <div className="min-h-dvh bg-[#F8FAFC] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-[#0F172A] dark:bg-[#070D17] dark:text-slate-100">
-        <PhoneRemote
-          code={roomCode || '------'}
-          connected={connected}
-          staticOffline={staticOffline}
-          simRunning={localSimRunning}
-          presence={presence}
-          theme={theme}
-          standalone
-          onToggleTheme={toggleTheme}
-          onChangeCode={(next) => {
-            setRoomCode(next);
-            const url = new URL(window.location.href);
-            url.searchParams.set('code', next);
-            window.history.replaceState({}, '', url.toString());
-          }}
-          onSend={send}
-          onExitStandalone={() => {
-            setStandaloneRemote(false);
-            setActiveTab('simulator');
-            const url = new URL(window.location.href);
-            url.searchParams.delete('mode');
-            window.history.replaceState({}, '', url.toString());
-          }}
-        />
-        <OfflineIndicator />
-      </div>
-    );
   }
 
-  const showDeckWallpaper =
-    deckWallpaperEnabled && (localSimRunning || replayRunning || scriptRunning || deckWallpaperPreview);
-
   return (
-    <div
-      data-deck-active={showDeckWallpaper ? 'true' : 'false'}
-      className="relative flex min-h-screen flex-col bg-[#F3F5FB] text-[#0F172A] dark:bg-[#0A0E1A] dark:text-slate-100"
-    >
-      <CardDeckWallpaper active={showDeckWallpaper} theme={theme} />
+    <div className="min-h-screen bg-[#f3f5fb] text-slate-900 transition-colors dark:bg-[#0a0e1a] dark:text-slate-100">
+      <div className="jk-stripe h-1 w-full" />
 
-      {/* Strictly 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm dark:border-slate-800 dark:bg-[#131A2D]/95">
-        <div className="jk-stripe h-[3px] w-full" aria-hidden="true" />
-        <div className="mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-8 px-4 sm:px-6 md:h-16 lg:px-8">
-          <button
-            type="button"
-            onClick={() => setActiveTab('simulator')}
-            className="flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-white"
-          >
-            <img
-              src="./pwa-192x192.png"
-              alt="Joker"
-              className="h-7 w-7 rounded-lg bg-[#070D17] object-contain p-0.5"
-            />
-            <span>Joker</span>
-          </button>
-
-          <nav className="hidden items-center gap-6 md:flex">
-            {(
-              [
-                ['simulator', 'Home'],
-                ['replay', 'Replay'],
-                ['scripts', 'Scripts'],
-                ['remote', 'Remote'],
-                ['settings', 'Settings'],
-              ] as const
-            ).map(([tab, label]) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setActiveTab(tab)}
-                className={`relative py-1 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === tab
-                    ? 'jk-accent-text'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                }`}
-              >
-                {label}
-                {activeTab === tab && (
-                  <span
-                    className="absolute -bottom-[21px] left-0 right-0 h-[2.5px] rounded-full"
-                    style={{ backgroundColor: 'var(--jk-primary)' }}
-                  />
-                )}
-              </button>
-            ))}
-          </nav>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setOnboardingOpen(true)}
-              aria-label="Open feature tutorial"
-              title="Feature tutorial"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1B243B] dark:text-slate-200 dark:hover:bg-slate-700"
-            >
-              <HelpCircle className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setPairModalOpen(true)}
-              className="jk-btn-primary inline-flex h-9 items-center rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-            >
-              Pair phone
-            </button>
+      <header className="mx-auto flex max-w-4xl items-center justify-between px-6 py-5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm">
+            <Smartphone className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold tracking-tight">Joker BT</h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Android APK &amp; GitHub Pages Hub
+            </p>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setDark((d) => !d)}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+          aria-label="Toggle color theme"
+        >
+          {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
       </header>
 
-      <main className="relative z-10 flex-1 pb-20 md:pb-0">
-        {activeTab === 'simulator' && (
-          <ActivitySimulator
-            running={localSimRunning}
-            onSetRunning={handleSetSimRunning}
-            config={simConfig}
-            onConfigChange={setSimConfig}
-            cursor={cursor}
-            trail={trail}
-            activeKeyLabel={activeKeyLabel}
-            scrollOffset={scrollOffset}
-            events={events}
-            onClearEvents={() => setEvents([])}
-            presence={presence}
-            onLocalCursorStep={handleLocalCursorStep}
-            onGoToBridge={() => setActiveTab('bridge')}
-            onOpenPair={() => setPairModalOpen(true)}
-            remoteRipple={remoteRipple}
-            typedLine={typedLine}
-            workflows={workflows}
-            activeWorkflowId={activeWorkflowId}
-            onSelectWorkflow={(wf) => handleUseWorkflow(wf, false)}
-            onOpenSettings={() => setActiveTab('settings')}
-          />
-        )}
+      <main className="mx-auto max-w-4xl space-y-6 px-6 pb-16">
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-[#131a2d]">
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
+            <div className="space-y-2">
+              <p className="font-mono text-xs font-medium tracking-wider text-violet-600 uppercase dark:text-violet-400">
+                Android-Only Project
+              </p>
+              <h2 className="text-2xl font-bold tracking-tight">
+                {manifest
+                  ? `Joker BT v${manifest.versionName}`
+                  : 'Joker BT Android Release'}
+              </h2>
+              <p className="max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                All web simulation and activity features have been removed. This GitHub Pages
+                site now serves APK update manifests and guardrail-checked terminal add-on packs
+                directly to the Android app over HTTPS.
+              </p>
+            </div>
 
-        {activeTab === 'replay' && (
-          <FileReplay
-            presence={presence}
-            onSend={send}
-            onGoToBridge={() => setActiveTab('bridge')}
-            onRunningChange={setReplayRunning}
-          />
-        )}
+            <div className="flex shrink-0 flex-col gap-2 sm:items-end">
+              {downloadUrl ? (
+                <a
+                  href={downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="jk-btn-primary inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors"
+                >
+                  <Download className="h-4 w-4" />
+                  Download APK
+                </a>
+              ) : (
+                <span className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                  Release link unavailable
+                </span>
+              )}
+              {manifest && (
+                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                  Build {manifest.versionCode}
+                  {manifest.minAndroidApi ? ` · Android API ${manifest.minAndroidApi}+` : ''}
+                  {manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
 
-        {activeTab === 'scripts' && (
-          <ScriptStudio
-            presence={presence}
-            onRunRemoteScript={handleRunRemoteScript}
-            onGoToBridge={() => setActiveTab('bridge')}
-          />
-        )}
+          {manifest?.notes && (
+            <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+              <p className="mb-1 text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                Release Notes
+              </p>
+              <p>{manifest.notes}</p>
+            </div>
+          )}
 
-        {activeTab === 'remote' && (
-          <PhoneRemote
-            code={roomCode || '------'}
-            connected={connected}
-            staticOffline={staticOffline}
-            simRunning={localSimRunning}
-            presence={presence}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-            onChangeCode={(next) => setRoomCode(next)}
-            onSend={send}
-          />
-        )}
+          {loadError && (
+            <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+              {loadError}
+            </p>
+          )}
+        </section>
 
-        {activeTab === 'settings' && (
-          <SettingsView
-            theme={theme}
-            accent={accent}
-            config={simConfig}
-            workflows={workflows}
-            activeWorkflowId={activeWorkflowId}
-            presence={presence}
-            onToggleTheme={toggleTheme}
-            onChangeAccent={setAccent}
-            onConfigChange={setSimConfig}
-            onUpsertWorkflow={handleUpsertWorkflow}
-            onDeleteWorkflow={handleDeleteWorkflow}
-            onResetWorkflows={handleResetWorkflows}
-            onUseWorkflow={handleUseWorkflow}
-            onOpenBridge={() => setActiveTab('bridge')}
-            onOpenPair={() => setPairModalOpen(true)}
-            onOpenTutorial={() => setOnboardingOpen(true)}
-            deckWallpaperEnabled={deckWallpaperEnabled}
-            deckWallpaperPreview={deckWallpaperPreview}
-            onToggleDeckWallpaper={handleToggleDeckWallpaper}
-            onToggleDeckPreview={handleToggleDeckPreview}
-          />
-        )}
-
-        {activeTab === 'bridge' && (
-          <BridgeSetup
-            code={roomCode || '------'}
-            relayUrl={relayUrl}
-            staticOffline={staticOffline}
-            presence={presence}
-            onChangeRelayUrl={setRelayUrl}
-            onOpenPair={() => setPairModalOpen(true)}
-          />
-        )}
-      </main>
-
-      {/* Native Mobile Fixed Bottom Navigation Bar */}
-      <nav
-        aria-label="Primary navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md md:hidden dark:border-slate-800 dark:bg-[#131A2D]/95"
-      >
-        {(
-          [
-            ['simulator', 'Home', Home],
-            ['replay', 'Replay', FileSpreadsheet],
-            ['scripts', 'Scripts', Code2],
-            ['remote', 'Remote', Smartphone],
-            ['settings', 'Settings', Settings],
-          ] as const
-        ).map(([tab, label, Icon]) => {
-          const active = activeTab === tab || (tab === 'settings' && activeTab === 'bridge');
-          return (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setActiveTab(tab)}
-              className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
-                active ? 'jk-accent-text' : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <span
-                className="mb-0.5 h-[3px] w-7 rounded-full"
-                style={{ backgroundColor: active ? 'var(--jk-primary)' : 'transparent' }}
-              />
-              <Icon className="h-[19px] w-[19px]" />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Footer with Install & Appearance Controls (hidden on mobile bottom-nav overlap) */}
-      <footer className="relative z-10 mt-12 hidden border-t border-slate-200 bg-white/90 backdrop-blur-sm md:block dark:border-slate-800 dark:bg-[#131A2D]/90">
-        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-4 py-5 text-xs text-slate-500 sm:px-6 lg:px-8 dark:text-slate-400">
-          <span>Joker · Local input simulator &amp; phone remote</span>
-          <div className="flex flex-wrap items-center gap-3">
-            <span>
-              Session code:{' '}
-              <span className="font-mono text-slate-700 dark:text-slate-200">
-                {roomCode || '------'}
-              </span>
-            </span>
-            <PWAInstallButton variant="compact" label="Install app" />
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-[#131a2d]">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="text-base font-semibold">Connect the APK to This Site</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                In Joker BT on Android, open Settings → Updates &amp; Add-ons and enter your
+                GitHub Pages HTTPS URL.
+              </p>
+            </div>
             <button
               type="button"
-              onClick={toggleTheme}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              onClick={handleCopyHubUrl}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+              {copiedUrl ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+              {copiedUrl ? 'Copied' : 'Copy URL'}
             </button>
           </div>
-        </div>
-      </footer>
 
-      <PairingModal
-        open={pairModalOpen}
-        code={roomCode}
-        relayUrl={relayUrl}
-        staticOffline={staticOffline}
-        presence={presence}
-        onClose={() => setPairModalOpen(false)}
-        onRegenerateCode={fetchNewCode}
-        onOpenRemote={() => setActiveTab('remote')}
-      />
-      <OnboardingModal open={onboardingOpen && !standaloneRemote} onClose={handleCloseOnboarding} />
-      <OfflineIndicator />
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <a
+              href="./apk/manifest.json"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-mono hover:border-violet-400 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-violet-500"
+            >
+              <span>./apk/manifest.json</span>
+              <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
+            </a>
+            <a
+              href="./apk/addons/index.json"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-mono hover:border-violet-400 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-violet-500"
+            >
+              <span>./apk/addons/index.json</span>
+              <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
+            </a>
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-[#131a2d]">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+              <h3 className="text-base font-semibold">Published Add-on Packs</h3>
+            </div>
+            {addonsUpdatedAt && (
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                Updated {addonsUpdatedAt}
+              </span>
+            )}
+          </div>
+
+          {addons.length === 0 ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              No add-on packs are currently listed in <code>./apk/addons/index.json</code>.
+            </p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {addons.map((addon) => {
+                const packHref = `./apk/addons/${addon.packUrl.replace(/^\.\//, '')}`;
+                return (
+                  <div
+                    key={addon.id}
+                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/60"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold">{addon.name}</h4>
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                          v{addon.version}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        {addon.description}
+                      </p>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between pt-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono">
+                        {addon.category}
+                        {typeof addon.itemCount === 'number' ? ` · ${addon.itemCount} items` : ''}
+                      </span>
+                      <a
+                        href={packHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-violet-600 hover:underline dark:text-violet-400"
+                      >
+                        JSON
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="grid gap-4 sm:grid-cols-2">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#131a2d]">
+            <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
+              <ShieldCheck className="h-4 w-4 text-emerald-500" />
+              Safety Guarantees
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Add-ons are strictly declarative JSON packs checked by the APK&apos;s terminal
+              guardrails before saving or queueing. Only HTTPS GitHub Pages links are accepted,
+              and APK updates open in Android&apos;s browser for user-confirmed installation.
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#131a2d]">
+            <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
+              <Terminal className="h-4 w-4 text-cyan-500" />
+              Build the APK
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Open <code className="font-mono">android-hid-app/</code> in Android Studio or run
+              the GitHub Actions <code className="font-mono">Build Joker Bluetooth HID APK</code>{' '}
+              workflow to compile and download <code className="font-mono">app-debug.apk</code>.
+            </p>
+          </div>
+        </section>
+      </main>
     </div>
   );
 }

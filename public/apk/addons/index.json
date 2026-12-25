@@ -1,0 +1,25 @@
+{
+  "updatedAt": "2026-12-25",
+  "addons": [
+    {
+      "id": "terminal-pulse-pack",
+      "name": "Terminal Pulse Pack",
+      "version": "1.0.0",
+      "category": "terminal",
+      "description": "Pure in-memory PowerShell and CMD heartbeat loops with timestamps and loopback checks. Zero personal data or disk access.",
+      "author": "Joker",
+      "packUrl": "./terminal-pulse-pack.json",
+      "itemCount": 3
+    },
+    {
+      "id": "json-math-pack",
+      "name": "JSON & Math Sandbox Pack",
+      "version": "1.0.0",
+      "category": "powershell",
+      "description": "Anonymous in-memory JSON pipelines, prime checks, and synthetic SHA-256 samplers for pure terminal sessions.",
+      "author": "Joker",
+      "packUrl": "./json-math-pack.json",
+      "itemCount": 3
+    }
+  ]
+}

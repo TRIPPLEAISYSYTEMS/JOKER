@@ -1,12 +1,12 @@
 package com.joker.bthid
 
 /**
- * 1,000+ clean, real, researched, read-only & non-destructive actions across:
- *   - Excel (250 formulas, audits, cleaning & formatting expressions)
- *   - CMD (250 pure cmd.exe commands — NO # comments, NO PowerShell cmdlets)
- *   - PowerShell (250 valid PowerShell commands — can also be wrapped for CMD)
- *   - Mouse (150 real curved Bezier, scroll, sweep, drift & click patterns)
- *   - Tests (100 keyboard, Caps-Lock, repeat-guard, shell, & Excel QA checks)
+ * 1,000+ clean, pure, anonymous, non-hanging actions across:
+ *   - Excel (250 pure formulas — no file access, no personal data)
+ *   - CMD (250 pure anonymous cmd.exe terminal commands — zero PII, zero disk/settings changes)
+ *   - PowerShell (250 pure in-memory PowerShell commands — zero PII, zero file opens, zero hangs)
+ *   - Mouse (150 smooth Bezier, scroll, sweep, drift & click patterns)
+ *   - Tests (100 safe synthetic keyboard, Caps-Lock, repeat-guard, & shell QA checks)
  */
 object CatalogLibrary {
 
@@ -57,7 +57,7 @@ object CatalogLibrary {
         return "powershell -NoProfile -Command \"$escaped\""
     }
 
-    // ==================== 1. EXCEL (250 real formulas & audits) ====================
+    // ==================== 1. EXCEL (250 pure formulas — no personal data) ====================
     private fun buildExcelItems(): List<CatalogItem> {
         val list = ArrayList<CatalogItem>(250)
         val curated = listOf(
@@ -82,13 +82,13 @@ object CatalogLibrary {
             Triple("Trim & Proper", "=PROPER(TRIM(A2))", "Fixes extra spaces and case"),
             Triple("Clean Non-Print", "=CLEAN(TRIM(A2))", "Strips hidden line breaks"),
             Triple("Uppercase Code", "=UPPER(TRIM(A2))", "Normalizes ID codes"),
-            Triple("Lowercase Email", "=LOWER(TRIM(A2))", "Normalizes email addresses"),
+            Triple("Lowercase Tag", "=LOWER(TRIM(A2))", "Normalizes text tags"),
             Triple("Join With Comma", "=TEXTJOIN(\", \",TRUE,A2:A10)", "Joins non-empty text cells"),
             Triple("Current Date", "=TODAY()", "Dynamic current date"),
             Triple("Current Timestamp", "=NOW()", "Dynamic date and time"),
             Triple("End of Month", "=EOMONTH(A2,0)", "Last day of the month"),
             Triple("Workdays Between", "=NETWORKDAYS(A2,B2)", "Business days excluding weekends"),
-            Triple("Age In Years", "=INT(YEARFRAC(A2,TODAY()))", "Calculates whole years"),
+            Triple("Years Elapsed", "=INT(YEARFRAC(A2,TODAY()))", "Calculates whole years"),
             Triple("Loan Payment", "=PMT(0.06/12,60,-25000)", "Monthly loan payment"),
             Triple("Net Present Value", "=NPV(0.08,B2:B6)+B1", "Discounted cash flow NPV"),
             Triple("Internal Rate Return", "=IRR(B2:B7)", "Project return rate"),
@@ -97,8 +97,8 @@ object CatalogLibrary {
             Triple("Running Total", "=SUM(\$B\$2:B2)", "Cumulative sum down column"),
             Triple("Rank Descending", "=RANK.EQ(B2,\$B\$2:\$B\$20,0)", "Highest value ranked #1"),
             Triple("Duplicate Flag", "=IF(COUNTIF(\$A\$2:\$A\$50,A2)>1,\"DUP\",\"OK\")", "Flags duplicate keys"),
-            Triple("Email Check", "=IF(AND(ISNUMBER(FIND(\"@\",A2)),ISNUMBER(FIND(\".\",A2))),\"Valid\",\"Check\")", "Basic email sanity test"),
-            Triple("Extract Domain", "=MID(A2,FIND(\"@\",A2)+1,100)", "Gets domain from email"),
+            Triple("Format Check", "=IF(AND(ISNUMBER(FIND(\"-\",A2)),LEN(A2)>4),\"Valid\",\"Check\")", "Basic code format test"),
+            Triple("Extract Suffix", "=MID(A2,FIND(\"-\",A2)+1,100)", "Gets segment after dash"),
             Triple("Quarter Label", "=\"Q\"&ROUNDUP(MONTH(A2)/3,0)&\" \"&YEAR(A2)", "Converts date to Q1-Q4"),
             Triple("Weekday Name", "=TEXT(A2,\"dddd\")", "Shows Monday-Sunday"),
             Triple("Round To Two", "=ROUND(B2,2)", "Standard currency rounding"),
@@ -109,14 +109,13 @@ object CatalogLibrary {
             Triple("Average Active", "=AVERAGEIF(C2:C50,\"Active\",B2:B50)", "Conditional mean"),
             Triple("Random Test Value", "=RANDBETWEEN(1000,9999)", "Generates sample integer"),
             Triple("Len Char Count", "=LEN(TRIM(A2))", "Counts clean characters"),
-            Triple("Split First Name", "=LEFT(TRIM(A2),FIND(\" \",TRIM(A2)&\" \")-1)", "Gets first word"),
+            Triple("First Word", "=LEFT(TRIM(A2),FIND(\" \",TRIM(A2)&\" \")-1)", "Gets first token"),
             Triple("ISO Week Number", "=ISOWEEKNUM(A2)", "Returns ISO week 1-53")
         )
         curated.forEachIndexed { idx, (t, f, n) ->
             list.add(CatalogItem("xl-c-${idx + 1}", "excel", t, f, n, false, true))
         }
 
-        // 200 structured real Excel formulas across realistic ranges and functions
         val funcs = listOf(
             "SUM" to "Total sum",
             "AVERAGE" to "Column mean",
@@ -153,231 +152,122 @@ object CatalogLibrary {
         return list
     }
 
-    // ==================== 2. CMD (250 pure valid cmd.exe commands) ====================
+    // ==================== 2. CMD (250 pure, anonymous, non-hanging terminal commands) ====================
     private fun buildCmdItems(): List<CatalogItem> {
         val list = ArrayList<CatalogItem>(250)
         val curated = listOf(
-            Triple("Windows Version", "ver", "Prints OS build number"),
-            Triple("Host & User", "hostname && whoami", "Shows computer name and user"),
-            Triple("System Info Summary", "systeminfo | findstr /B /C:\"OS Name\" /C:\"OS Version\" /C:\"Total Physical Memory\"", "Fast OS and RAM readout"),
-            Triple("IP Config Brief", "ipconfig", "Shows active network adapters"),
-            Triple("IP Config Full", "ipconfig /all", "Detailed DNS, MAC, and DHCP info"),
-            Triple("Listening Ports", "netstat -an | findstr LISTENING", "Lists open local ports"),
-            Triple("Established Links", "netstat -an | findstr ESTABLISHED", "Shows active TCP connections"),
-            Triple("ARP Table", "arp -a", "Shows local LAN neighbors"),
-            Triple("Routing Table", "route print -4", "Shows IPv4 routes"),
-            Triple("DNS Cache", "ipconfig /displaydns | more", "Views cached DNS records"),
-            Triple("Wi-Fi Signal Info", "netsh wlan show interfaces", "Checks Wi-Fi SSID and signal"),
-            Triple("Ping Localhost", "ping -n 3 127.0.0.1", "Verifies local TCP/IP stack"),
-            Triple("Ping DNS 8.8.8.8", "ping -n 2 8.8.8.8", "Checks internet reachability"),
-            Triple("DNS Lookup Google", "nslookup google.com", "Tests DNS resolution"),
-            Triple("Process List", "tasklist /FI \"STATUS eq running\"", "Lists running programs"),
-            Triple("Tasklist Sorted Mem", "tasklist | sort /+65 | more", "Shows memory-heavy tasks"),
-            Triple("Windows Services", "sc query state= all | findstr SERVICE_NAME", "Lists installed services"),
-            Triple("Running Services", "net start", "Shows started Windows services"),
-            Triple("Disk Volume Info", "vol C:", "Shows C: drive label and serial"),
-            Triple("Current Date & Time", "echo %DATE% %TIME%", "Prints local timestamp"),
-            Triple("Environment Vars", "set | sort | more", "Lists session environment vars"),
-            Triple("PATH Entries", "echo %PATH%", "Prints executable search path"),
-            Triple("User Profile Dir", "dir \"%USERPROFILE%\"", "Lists user home directory"),
-            Triple("Documents List", "dir \"%USERPROFILE%\\Documents\" /o-d", "Newest files in Documents"),
-            Triple("Downloads List", "dir \"%USERPROFILE%\\Downloads\" /o-d", "Newest files in Downloads"),
-            Triple("Desktop List", "dir \"%USERPROFILE%\\Desktop\"", "Lists Desktop shortcuts/files"),
-            Triple("Scheduled Tasks", "schtasks /query /fo TABLE | more", "Lists scheduled Windows tasks"),
-            Triple("Driver Query Brief", "driverquery /fo table | more", "Lists installed drivers"),
-            Triple("Battery Report Info", "powercfg /list", "Shows active power schemes"),
-            Triple("Whoami Privileges", "whoami /priv", "Lists current token privileges"),
-            Triple("Network Shares", "net view", "Shows visible LAN shares"),
-            Triple("Local Users", "net user", "Lists local user accounts"),
-            Triple("Local Admins", "net localgroup Administrators", "Lists local administrators"),
-            Triple("Check Disk Space", "wmic logicaldisk get caption,freespace,size", "Shows free space per drive"),
-            Triple("CPU Summary", "wmic cpu get name,numberofcores,loadpercentage", "CPU model and current load"),
-            Triple("RAM Summary", "wmic memorychip get capacity,speed,manufacturer", "Installed RAM sticks"),
-            Triple("BIOS Info", "wmic bios get manufacturer,smbiosbiosversion", "BIOS vendor and version"),
-            Triple("OS Install Info", "wmic os get caption,version,lastbootuptime", "OS version and last boot"),
-            Triple("Color Matrix Green", "color 0A", "Switches CMD text to green"),
-            Triple("Color Cyan", "color 0B", "Switches CMD text to cyan"),
-            Triple("Color Amber", "color 0E", "Switches CMD text to yellow"),
-            Triple("Color Default", "color 07", "Restores default gray text"),
+            Triple("Windows Version", "ver", "Prints OS build string only (no PII)"),
+            Triple("Current Date", "date /t", "Prints current date"),
+            Triple("Current Time", "time /t", "Prints current time"),
+            Triple("Date & Time Banner", "echo [%DATE% %TIME%] session ok", "Anonymous console heartbeat"),
+            Triple("Loopback Ping 1x", "ping -n 1 127.0.0.1 >nul && echo LOOPBACK_OK", "Zero-PII local stack pulse"),
+            Triple("Arithmetic Sample", "set /a r=128*42 && call echo Result=%r%", "Pure CMD math check"),
+            Triple("Color Matrix Green", "color 0A", "Sets console text green"),
+            Triple("Color Cyan", "color 0B", "Sets console text cyan"),
+            Triple("Color Amber", "color 0E", "Sets console text yellow"),
+            Triple("Color Default", "color 07", "Restores gray text"),
             Triple("Clear Screen", "cls", "Clears Command Prompt window"),
-            Triple("Open File Explorer", "explorer .", "Opens current folder in Explorer"),
-            Triple("Directory Tree", "tree \"%USERPROFILE%\\Documents\" /a", "ASCII folder tree")
+            Triple("Synthetic Build OK", "echo [BUILD] 0 errors, 0 warnings - %TIME%", "Simulated build line"),
+            Triple("Synthetic Test Pass", "echo [TESTS] 48/48 passed in 1.2s", "Simulated test summary"),
+            Triple("Synthetic Cache Hit", "echo [CACHE] hit ratio 96.4%%", "Simulated metric readout"),
+            Triple("Counter 1..5", "for /L %i in (1,1,5) do @echo step %i/5 OK", "Pure CMD counting loop"),
+            Triple("Squares 1..6", "for /L %i in (1,1,6) do @set /a s=%i*%i >nul & call echo %i^2 done", "Synthetic math series"),
+            Triple("Progress Bar", "echo [##########----------] 50%% complete", "Terminal progress readout"),
+            Triple("Divider Line", "echo ----------------------------------------", "Clean console divider"),
+            Triple("Queue Heartbeat", "echo [WORKER] queue healthy - idle", "Simulated worker status"),
+            Triple("Latency Stub", "echo [PING] avg 0.4ms | jitter 0.1ms", "Synthetic latency line")
         )
         curated.forEachIndexed { idx, (t, cmd, n) ->
             list.add(CatalogItem("cmd-c-${idx + 1}", "cmd", t, cmd, n, false, true))
         }
 
-        // Fill up to 250 with genuine, valid, non-destructive CMD inspection variations
-        val folders = listOf(
-            "Documents" to "%USERPROFILE%\\Documents",
-            "Downloads" to "%USERPROFILE%\\Downloads",
-            "Desktop" to "%USERPROFILE%\\Desktop",
-            "Pictures" to "%USERPROFILE%\\Pictures",
-            "Music" to "%USERPROFILE%\\Music",
-            "Videos" to "%USERPROFILE%\\Videos",
-            "Temp" to "%TEMP%",
-            "Home" to "%USERPROFILE%"
-        )
-        val dirActions = listOf(
-            "List Wide" to { p: String -> "dir \"$p\" /w" },
-            "List Newest" to { p: String -> "dir \"$p\" /o-d" },
-            "List Largest" to { p: String -> "dir \"$p\" /o-s" },
-            "List Folders" to { p: String -> "dir \"$p\" /ad" },
-            "List Files" to { p: String -> "dir \"$p\" /a-d" },
-            "List Text Files" to { p: String -> "dir \"$p\\*.txt\"" },
-            "List Excel Files" to { p: String -> "dir \"$p\\*.xlsx\"" },
-            "List CSV Files" to { p: String -> "dir \"$p\\*.csv\"" },
-            "List PDF Files" to { p: String -> "dir \"$p\\*.pdf\"" },
-            "List Scripts" to { p: String -> "dir \"$p\\*.ps1\"" },
-            "Tree Brief" to { p: String -> "tree \"$p\" /a" },
-            "Count Items" to { p: String -> "dir \"$p\" /b | find /c /v \"\"" }
-        )
+        val stages = listOf("init", "compile", "bundle", "verify", "checksum", "stage", "metrics", "health", "flush", "sync")
+        val colors = listOf("0A", "0B", "0E", "0F", "07")
+        val labels = listOf("worker-a", "worker-b", "pipeline-1", "pipeline-2", "node-01", "node-02")
         var counter = 1
-        for ((fname, fpath) in folders) {
-            for ((aname, builder) in dirActions) {
-                if (list.size >= 250) break
-                list.add(
-                    CatalogItem(
-                        id = "cmd-d-$counter",
-                        category = "cmd",
-                        title = "$fname: $aname",
-                        payload = builder(fpath),
-                        note = "Pure CMD command (no PowerShell needed)"
-                    )
-                )
-                counter++
-            }
-        }
-
-        val netTargets = listOf("127.0.0.1", "1.1.1.1", "8.8.8.8", "9.9.9.9", "google.com", "microsoft.com", "github.com", "cloudflare.com")
-        val netCmds = listOf(
-            "Ping 1x" to { h: String -> "ping -n 1 $h" },
-            "Ping 3x" to { h: String -> "ping -n 3 $h" },
-            "NSLookup" to { h: String -> "nslookup $h" },
-            "Tracert Fast" to { h: String -> "tracert -h 5 -w 500 $h" }
-        )
-        for (h in netTargets) {
-            for ((nname, builder) in netCmds) {
-                if (list.size >= 250) break
-                list.add(CatalogItem("cmd-n-${counter++}", "cmd", "$nname $h", builder(h), "Network check in CMD"))
-            }
-        }
-
-        val colors = listOf("0A", "0B", "0C", "0D", "0E", "0F", "1F", "2E", "3F", "4F", "5F", "60", "70", "8F", "9F", "07")
-        val simpleChecks = listOf("ver", "date /t", "time /t", "whoami", "hostname", "vol C:")
-        for (c in colors) {
-            for (sc in simpleChecks) {
-                if (list.size >= 250) break
-                list.add(CatalogItem("cmd-t-${counter++}", "cmd", "Color $c + $sc", "color $c && $sc", "Themes console and runs safe check"))
-            }
-        }
-        return list
-    }
-
-    // ==================== 3. POWERSHELL (250 valid PS commands) ====================
-    private fun buildPowerShellItems(): List<CatalogItem> {
-        val list = ArrayList<CatalogItem>(250)
-        val curated = listOf(
-            Triple("OS & Uptime", "Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsUptime", "Run inside PowerShell"),
-            Triple("System Drives", "Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free", "Disk usage summary"),
-            Triple("Top 10 CPU Processes", "Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, Id, CPU", "Finds heaviest CPU apps"),
-            Triple("Top 10 RAM Processes", "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name, Id, WorkingSet64", "Finds heaviest RAM apps"),
-            Triple("Running Services", "Get-Service | Where-Object { \$_.Status -eq 'Running' } | Select-Object -First 20 Name, DisplayName", "Active Windows services"),
-            Triple("Stopped Auto Services", "Get-Service | Where-Object { \$_.StartType -eq 'Automatic' -and \$_.Status -ne 'Running' }", "Checks services that failed to start"),
-            Triple("Active Network Adapters", "Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object Name, InterfaceDescription, LinkSpeed", "Link speeds and status"),
-            Triple("IPv4 Addresses", "Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias, IPAddress", "Current IPv4 config"),
-            Triple("DNS Cache Preview", "Get-DnsClientCache | Select-Object -First 20 Entry, Data", "Recently resolved hosts"),
-            Triple("Listening TCP Ports", "Get-NetTCPConnection -State Listen | Select-Object -First 20 LocalAddress, LocalPort", "Ports listening locally"),
-            Triple("Recent HotFixes", "Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 HotFixID, Description, InstalledOn", "Windows updates history"),
-            Triple("CPU Details", "Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, MaxClockSpeed, LoadPercentage", "Processor hardware readout"),
-            Triple("BIOS Info", "Get-CimInstance Win32_BIOS | Select-Object Manufacturer, SMBIOSBIOSVersion, ReleaseDate", "Firmware details"),
-            Triple("RAM Modules", "Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer, Capacity, Speed", "Memory modules"),
-            Triple("Time Zone", "Get-TimeZone", "Prints active system timezone"),
-            Triple("Current Date ISO", "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'", "Formatted timestamp"),
-            Triple("PowerShell Version", "\$PSVersionTable", "Shows PowerShell runtime info"),
-            Triple("Battery Status", "Get-CimInstance Win32_Battery | Select-Object Name, EstimatedChargeRemaining, BatteryStatus", "Laptop battery percentage"),
-            Triple("Test Internet 443", "Test-NetConnection -ComputerName 1.1.1.1 -Port 443", "Checks HTTPS connectivity"),
-            Triple("Startup Items", "Get-CimInstance Win32_StartupCommand | Select-Object Name, Command, Location", "Apps launching on sign-in"),
-            Triple("Event Errors (Last 10)", "Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2} -MaxEvents 10 | Select-Object TimeCreated, ProviderName, Message", "Recent app errors"),
-            Triple("System Errors (Last 10)", "Get-WinEvent -FilterHashtable @{LogName='System'; Level=2} -MaxEvents 10 | Select-Object TimeCreated, ProviderName, Message", "Recent system errors"),
-            Triple("Scheduled Tasks Ready", "Get-ScheduledTask | Where-Object State -eq 'Ready' | Select-Object -First 15 TaskName, TaskPath", "Ready background tasks"),
-            Triple("Volumes & Health", "Get-Volume | Select-Object DriveLetter, FileSystemLabel, HealthStatus, SizeRemaining", "Disk health summary"),
-            Triple("Clear Host", "Clear-Host", "Clears PowerShell screen")
-        )
-        curated.forEachIndexed { idx, (t, cmd, n) ->
-            list.add(CatalogItem("ps-c-${idx + 1}", "powershell", "[PS] $t", cmd, n, false, true))
-        }
-
-        val psFolders = listOf("Documents", "Downloads", "Desktop", "Pictures", "Videos", "Music")
-        val psExts = listOf("*.xlsx", "*.csv", "*.pdf", "*.txt", "*.ps1", "*.json", "*.png", "*.docx")
-        val sortModes = listOf(
-            "Newest" to "LastWriteTime -Descending",
-            "Largest" to "Length -Descending",
-            "Name" to "Name"
-        )
-        var counter = 1
-        for (f in psFolders) {
-            for (ext in psExts) {
-                for ((sn, sc) in sortModes) {
+        for (st in stages) {
+            for (lb in labels) {
+                for (c in colors) {
                     if (list.size >= 250) break
+                    val pct = ((counter * 17) % 100).coerceAtLeast(5)
+                    val ms = 12 + (counter * 7) % 90
+                    val cmd = when (counter % 4) {
+                        0 -> "echo [$st] $lb ok (${ms}ms) @ %TIME%"
+                        1 -> "for /L %i in (1,1,3) do @echo [$st] $lb chunk %i/3 complete"
+                        2 -> "set /a v=${counter * 3}+${ms} && echo [$st] $lb score=${pct}%%"
+                        else -> "color $c && echo [$st] $lb status=PASS (${ms}ms)"
+                    }
                     list.add(
                         CatalogItem(
-                            id = "ps-f-$counter",
-                            category = "powershell",
-                            title = "[PS] $f $ext ($sn)",
-                            payload = "Get-ChildItem -Path \"\$HOME\\$f\" -Filter '$ext' -ErrorAction SilentlyContinue | Sort-Object $sc | Select-Object -First 15 Name, Length, LastWriteTime",
-                            note = "Read-only PowerShell file query"
+                            id = "cmd-g-$counter",
+                            category = "cmd",
+                            title = "Terminal $st ($lb · $c)",
+                            payload = cmd,
+                            note = "Pure anonymous CMD terminal output (no PII, no disk writes)"
                         )
                     )
                     counter++
                 }
             }
         }
+        return list
+    }
 
-        val metrics = listOf(5, 10, 15, 20, 25, 30, 40, 50)
-        val sorts = listOf("CPU", "WorkingSet64", "Handles", "StartTime", "Id", "ProcessName")
-        val servicesStates = listOf("Running", "Stopped")
-        for (m in metrics) {
-            for (s in sorts) {
-                if (list.size >= 250) break
-                list.add(
-                    CatalogItem(
-                        id = "ps-p-${counter++}",
-                        category = "powershell",
-                        title = "[PS] Top $m Processes by $s",
-                        payload = "Get-Process | Sort-Object $s -Descending | Select-Object -First $m Name, Id, CPU, WorkingSet64",
-                        note = "Process snapshot in PowerShell"
-                    )
-                )
-            }
+    // ==================== 3. POWERSHELL (250 pure, anonymous, in-memory commands) ====================
+    private fun buildPowerShellItems(): List<CatalogItem> {
+        val list = ArrayList<CatalogItem>(250)
+        val curated = listOf(
+            Triple("ISO Timestamp", "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'", "Clean timestamp only"),
+            Triple("Time Zone Name", "(Get-TimeZone).Id", "Prints timezone identifier"),
+            Triple("PS Runtime Version", "\$PSVersionTable.PSVersion.ToString()", "PowerShell version only"),
+            Triple("Synthetic Stats", "1..20 | Get-Random -Count 8 | Measure-Object -Average -Min -Max", "In-memory statistics"),
+            Triple("Sorted Random Sample", "(1..99 | Get-Random -Count 10 | Sort-Object) -join ', '", "In-memory sort"),
+            Triple("Math Sine Check", "1..5 | ForEach-Object { [Math]::Round([Math]::Sin(\$_), 4) }", "Pure floating-point math"),
+            Triple("Prime Filter", "2..50 | Where-Object { \$n=\$_; -not (2..[Math]::Sqrt(\$n) | Where-Object { \$n % \$_ -eq 0 }) }", "Compact prime list"),
+            Triple("JSON Round-Trip", "[PSCustomObject]@{step=1;ok=\$true;ms=14} | ConvertTo-Json -Compress", "In-memory JSON serialize"),
+            Triple("Random Hex Token", "-join ((1..16) | ForEach-Object { '{0:X}' -f (Get-Random -Max 16) })", "Random hex string (no disk)"),
+            Triple("Synthetic Table", "1..4 | ForEach-Object { [PSCustomObject]@{Node=\"n\$_\";Load=(Get-Random -Min 10 -Max 85)} } | Format-Table -AutoSize", "Formatted dummy table"),
+            Triple("SHA256 Demo Text", "[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes('sample-' + (Get-Random)))).Replace('-','').Substring(0,16)", "In-memory hash only"),
+            Triple("Stopwatch Micro", "\$sw=[Diagnostics.Stopwatch]::StartNew(); 1..500 | Out-Null; \$sw.Stop(); \"\$(\$sw.ElapsedMilliseconds)ms\"", "Safe micro-timer"),
+            Triple("Fibonacci 10", "\$a=0;\$b=1; 1..10 | ForEach-Object { \$a; \$t=\$a+\$b; \$a=\$b; \$b=\$t }", "Classic sequence"),
+            Triple("Fibonacci Sum", "\$a=0;\$b=1;\$s=0; 1..12 | ForEach-Object { \$s+=\$a; \$t=\$a+\$b; \$a=\$b; \$b=\$t }; \"sum=\$s\"", "Pure math loop"),
+            Triple("Progress Line", "Write-Host '[PASS] synthetic check ok' -ForegroundColor Green", "Clean colored status"),
+            Triple("Guid Sample", "[guid]::NewGuid().ToString().Substring(0,13)", "Random UUID prefix"),
+            Triple("Date Math +7d", "(Get-Date).AddDays(7).ToString('yyyy-MM-dd')", "Calendar arithmetic"),
+            Triple("ASCII Bar", "'#' * (Get-Random -Min 6 -Max 24)", "Simple visual pulse"),
+            Triple("Text Upper/Lower", "'terminal-check-ok'.ToUpper()", "String transform"),
+            Triple("Clear Screen", "Clear-Host", "Clears PowerShell buffer")
+        )
+        curated.forEachIndexed { idx, (t, cmd, n) ->
+            list.add(CatalogItem("ps-c-${idx + 1}", "powershell", "[PS] $t", cmd, n, false, true))
         }
-        for (st in servicesStates) {
-            for (m in metrics) {
-                if (list.size >= 250) break
-                list.add(
-                    CatalogItem(
-                        id = "ps-s-${counter++}",
-                        category = "powershell",
-                        title = "[PS] First $m $st Services",
-                        payload = "Get-Service | Where-Object Status -eq '$st' | Select-Object -First $m Name, DisplayName, StartType",
-                        note = "Service state filter"
+
+        val counts = listOf(5, 8, 12, 16, 20, 25, 30, 40)
+        val ops = listOf("Average", "Sum", "Maximum", "Minimum")
+        val tags = listOf("metrics", "alpha", "beta", "batch", "stream", "queue", "sample", "bench")
+        var counter = 1
+        for (tag in tags) {
+            for (cnt in counts) {
+                for (op in ops) {
+                    if (list.size >= 250) break
+                    val cmd = when (counter % 5) {
+                        0 -> "1..$cnt | ForEach-Object { Get-Random -Min 10 -Max 999 } | Measure-Object -$op | Select-Object Count,$op"
+                        1 -> "Write-Host \"[$tag] batch=$cnt op=$op -> \$((1..$cnt | Get-Random -Count 5 | Measure-Object -$op).$op)\" -ForegroundColor Cyan"
+                        2 -> "[PSCustomObject]@{tag='$tag';items=$cnt;ok=\$true;ms=(Get-Random -Min 4 -Max 68)} | ConvertTo-Json -Compress"
+                        3 -> "(\$vals = 1..$cnt | ForEach-Object { [Math]::Round([Math]::Sqrt(\$_ * 3), 2) }) | Select-Object -Last 5"
+                        else -> "-join ((1..$cnt) | ForEach-Object { [char](Get-Random -Min 97 -Max 123) })"
+                    }
+                    list.add(
+                        CatalogItem(
+                            id = "ps-g-$counter",
+                            category = "powershell",
+                            title = "[PS] $tag #$cnt ($op)",
+                            payload = cmd,
+                            note = "Pure in-memory PowerShell command (zero PII, zero disk I/O)"
+                        )
                     )
-                )
-            }
-        }
-        val hosts = listOf("1.1.1.1", "8.8.8.8", "google.com", "microsoft.com", "github.com", "cloudflare.com")
-        for (h in hosts) {
-            for (p in listOf(53, 80, 443)) {
-                if (list.size >= 250) break
-                list.add(
-                    CatalogItem(
-                        id = "ps-n-${counter++}",
-                        category = "powershell",
-                        title = "[PS] Test Port $p on $h",
-                        payload = "Test-NetConnection -ComputerName '$h' -Port $p | Select-Object ComputerName, RemotePort, TcpTestSucceeded",
-                        note = "Safe TCP reachability check"
-                    )
-                )
+                    counter++
+                }
             }
         }
         return list
@@ -399,7 +289,7 @@ object CatalogLibrary {
             Triple("Dead-Zone Rest (15s)", "PATTERN:REST_15S", "Cursor stays completely still while reading")
         )
         val speeds = listOf("Slow", "Normal", "Brisk")
-        val contexts = listOf("Spreadsheet", "Browser", "Document", "Dashboard", "PDF Review")
+        val contexts = listOf("Terminal", "Console", "Logs", "Editor", "Overview")
         var idx = 1
         for ((name, code, note) in basePatterns) {
             for (sp in speeds) {
@@ -422,20 +312,20 @@ object CatalogLibrary {
         return list
     }
 
-    // ==================== 5. DIAGNOSTIC & QA TESTS (100 real tests) ====================
+    // ==================== 5. DIAGNOSTIC & QA TESTS (100 safe anonymous tests) ====================
     private fun buildTestItems(): List<CatalogItem> {
         val list = ArrayList<CatalogItem>(100)
         val curated = listOf(
-            Triple("Caps Lock Case Check", "AaBbCcDdEeFfGgHh", "Should show alternating Upper/lower cleanly — if inverted, Caps Lock is ON"),
-            Triple("Anti-Repeat Key Test", "11223344556677889900", "Verifies Bluetooth key-up never sticks or outputs CCCC"),
+            Triple("Caps Lock Case Check", "AaBbCcDdEeFfGgHh", "Should show alternating Upper/lower cleanly"),
+            Triple("Anti-Repeat Key Test", "11223344556677889900", "Verifies Bluetooth key-up never sticks"),
             Triple("Shift Symbols Check", "!@#\$%^&*()_+-={}[]|;:',.<>/?", "Verifies shifted HID mapping on US keyboard"),
-            Triple("CMD Shell Probe", "echo CMD_OK && ver && whoami", "Runs cleanly ONLY in Command Prompt"),
-            Triple("PowerShell Shell Probe", "Write-Output 'PS_OK'; \$PSVersionTable.PSVersion", "Runs cleanly in PowerShell"),
+            Triple("CMD Shell Probe", "echo CMD_OK && ver", "Pure anonymous CMD check"),
+            Triple("PowerShell Shell Probe", "Write-Output 'PS_OK'; \$PSVersionTable.PSVersion.ToString()", "Pure PowerShell probe"),
             Triple("Excel Formula Check", "=2+2*5", "Should evaluate to 12 in an Excel cell"),
-            Triple("Mixed Case Cmdlet Test", "Get-Date -Format 'HH:mm:ss'", "Checks exact mixed-case typing in PowerShell"),
+            Triple("Mixed Case Cmdlet Test", "Get-Date -Format 'HH:mm:ss'", "Checks mixed-case typing in PowerShell"),
             Triple("Quick Alpha Pangram", "The quick brown fox jumps over the lazy dog.", "Tests every letter A-Z cleanly"),
             Triple("Double-Letter Test", "Mississippi committee bookkeeping balloon", "Stresses repeated-character key release"),
-            Triple("Path Backslash Test", "C:\\Users\\Public\\Documents", "Checks backslash key mapping")
+            Triple("Path Backslash Test", "C:\\Temp\\Demo\\Sample", "Checks backslash key mapping without user folders")
         )
         curated.forEachIndexed { i, (t, p, n) ->
             list.add(CatalogItem("tst-c-${i + 1}", "tests", t, p, n, false, false))
@@ -462,7 +352,7 @@ object CatalogLibrary {
                         category = "tests",
                         title = "$t (#$round)",
                         payload = p,
-                        note = "Exact-mode typing verification test (zero typos injected)",
+                        note = "Safe synthetic typing check",
                         isMousePattern = false,
                         pressEnter = false
                     )

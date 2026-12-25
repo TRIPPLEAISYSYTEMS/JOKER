@@ -16,12 +16,12 @@ export default defineConfig(({command}) => {
         includeAssets: ['favicon.png', 'apple-touch-icon.png'],
         manifest: {
           id: './',
-          name: 'Joker — Smart Input & Remote',
+          name: 'Joker — Android APK Hub',
           short_name: 'Joker',
           description:
-            'Simulate natural mouse and keyboard activity, run Excel and PowerShell scripts, and use your phone as a remote trackpad and keyboard.',
-          theme_color: '#0F766E',
-          background_color: '#070D17',
+            'GitHub Pages release manifest and pure-terminal add-on pack hub for the Joker BT Android APK.',
+          theme_color: '#7c3aed',
+          background_color: '#0a0e1a',
           display: 'standalone',
           orientation: 'any',
           start_url: './',
@@ -50,7 +50,7 @@ export default defineConfig(({command}) => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/apk\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
