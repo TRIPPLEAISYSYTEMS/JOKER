@@ -4,10 +4,12 @@ package com.joker.bthid
  * Combined USB/Bluetooth HID Report Descriptor:
  *   Report ID 1: Standard 8-byte Boot-compatible Keyboard
  *   Report ID 2: 3-button Mouse with X, Y relative deltas and vertical Wheel
+ *   Report ID 3: Consumer Control (16-bit media, volume, brightness & browser keys)
  */
 object HidDescriptors {
     const val REPORT_ID_KEYBOARD: Int = 1
     const val REPORT_ID_MOUSE: Int = 2
+    const val REPORT_ID_CONSUMER: Int = 3
 
     const val MOD_LEFT_CTRL: Byte = 0x01
     const val MOD_LEFT_SHIFT: Byte = 0x02
@@ -37,12 +39,37 @@ object HidDescriptors {
     const val KEY_C: Byte = 0x06
     const val KEY_D: Byte = 0x07
     const val KEY_F: Byte = 0x09
+    const val KEY_J: Byte = 0x0D
+    const val KEY_K: Byte = 0x0E
     const val KEY_L: Byte = 0x0F
+    const val KEY_M: Byte = 0x10
     const val KEY_R: Byte = 0x15
     const val KEY_S: Byte = 0x16
+    const val KEY_T: Byte = 0x17
     const val KEY_V: Byte = 0x19
+    const val KEY_W: Byte = 0x1A
     const val KEY_X: Byte = 0x1B
+    const val KEY_1: Byte = 0x1E
+    const val KEY_2: Byte = 0x1F
     const val KEY_CAPS_LOCK: Byte = 0x39
+
+    // Standard HID Consumer Control Usage IDs (Usage Page 0x0C, 16-bit LE)
+    const val CC_PLAY_PAUSE: Int = 0x00CD
+    const val CC_NEXT_TRACK: Int = 0x00B5
+    const val CC_PREV_TRACK: Int = 0x00B6
+    const val CC_STOP: Int = 0x00B7
+    const val CC_FAST_FORWARD: Int = 0x00B3
+    const val CC_REWIND: Int = 0x00B4
+    const val CC_MUTE: Int = 0x00E2
+    const val CC_VOL_UP: Int = 0x00E9
+    const val CC_VOL_DOWN: Int = 0x00EA
+    const val CC_BRIGHT_UP: Int = 0x006F
+    const val CC_BRIGHT_DOWN: Int = 0x0070
+    const val CC_AC_SEARCH: Int = 0x0221
+    const val CC_AC_HOME: Int = 0x0223
+    const val CC_AC_BACK: Int = 0x0224
+    const val CC_AC_FORWARD: Int = 0x0225
+    const val CC_AC_REFRESH: Int = 0x0227
 
     val KEYBOARD_MOUSE_DESCRIPTOR: ByteArray = byteArrayOf(
         // ---------------- Keyboard (Report ID 1) ----------------
@@ -108,7 +135,21 @@ object HidDescriptors {
         0x95.toByte(), 0x03, // Report Count (3)
         0x81.toByte(), 0x06, // Input (Data, Variable, Relative)
         0xC0.toByte(),    // End Collection
-        0xC0.toByte()     // End Collection
+        0xC0.toByte(),    // End Collection
+
+        // ---------------- Consumer Control (Report ID 3) ----------------
+        0x05, 0x0C,          // Usage Page (Consumer Devices)
+        0x09, 0x01,          // Usage (Consumer Control)
+        0xA1.toByte(), 0x01, // Collection (Application)
+        0x85.toByte(), 0x03, //   Report ID (3)
+        0x15, 0x00,          //   Logical Minimum (0)
+        0x26, 0xFF.toByte(), 0x03, // Logical Maximum (0x03FF)
+        0x19, 0x00,          //   Usage Minimum (0x0000)
+        0x2A, 0xFF.toByte(), 0x03, // Usage Maximum (0x03FF)
+        0x75, 0x10,          //   Report Size (16)
+        0x95.toByte(), 0x01, //   Report Count (1)
+        0x81.toByte(), 0x00, //   Input (Data, Array, Absolute)
+        0xC0.toByte()        // End Collection
     )
 
     data class KeyMapping(val code: Byte, val shift: Boolean = false)

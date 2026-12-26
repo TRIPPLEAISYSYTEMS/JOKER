@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-25",
+  "updatedAt": "2026-12-26",
   "addons": [
     {
       "id": "terminal-pulse-pack",
@@ -20,6 +20,46 @@
       "author": "Joker",
       "packUrl": "./json-math-pack.json",
       "itemCount": 3
+    },
+    {
+      "id": "python-math-pack",
+      "name": "Python & Complex Math Pack",
+      "version": "1.0.0",
+      "category": "python",
+      "description": "Pure in-memory Python and CMD math routines: Monte Carlo Pi, Twin Primes, 3x3 Matrix determinants, and triangular checksum tables.",
+      "author": "Joker",
+      "packUrl": "./python-math-pack.json",
+      "itemCount": 4
+    },
+    {
+      "id": "dsp-stats-pack",
+      "name": "Signal & Statistics Math Pack",
+      "version": "1.0.0",
+      "category": "python",
+      "description": "Pure in-memory Python signal processing and statistics: DFT frequency spectrum, EMA smoothing, linear regression with R², and cosine similarity.",
+      "author": "Joker",
+      "packUrl": "./dsp-stats-pack.json",
+      "itemCount": 4
+    },
+    {
+      "id": "crypto-encoding-math-pack",
+      "name": "Number Theory & Encoding Pack",
+      "version": "1.0.0",
+      "category": "python",
+      "description": "Pure in-memory Python number theory and encoding demos: modular exponentiation, GCD/LCM coprime ratio, Base64/CRC32, and SHA-256 avalanche check.",
+      "author": "Joker",
+      "packUrl": "./crypto-encoding-math-pack.json",
+      "itemCount": 4
+    },
+    {
+      "id": "ascii-visuals-pack",
+      "name": "ASCII Geometry & Life Pack",
+      "version": "1.0.0",
+      "category": "python",
+      "description": "Pure-terminal Python and PowerShell generators: sine interference wave, Sierpinski triangle, spiral matrix, and geometric diamond grid.",
+      "author": "Joker",
+      "packUrl": "./ascii-visuals-pack.json",
+      "itemCount": 4
     }
   ]
 }

@@ -1,0 +1,54 @@
+{
+  "id": "crypto-encoding-math-pack",
+  "name": "Number Theory & Encoding Pack",
+  "version": "1.0.0",
+  "category": "python",
+  "description": "Harmless in-memory Python number theory and encoding exercises: modular exponentiation, Euclidean GCD/LCM tables, Base64/CRC32 round-trips, and SHA-256 avalanche demos.",
+  "author": "Joker",
+  "items": [
+    {
+      "id": "num-pack-modexp",
+      "title": "Python Modular Exponentiation",
+      "type": "script",
+      "language": "python",
+      "summary": "Verifies Fermat's Little Theorem across prime moduli using Python's built-in fast pow(a, p-1, p).",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"ps=[101,199,313,547,997]; res=[(p,pow(7,p-1,p),pow(3,123456,p)) for p in ps]; print('fermat_checks:', res)\""
+    },
+    {
+      "id": "num-pack-gcd-lcm",
+      "title": "Python GCD, LCM & Coprime Ratio",
+      "type": "script",
+      "language": "python",
+      "summary": "Computes GCD/LCM pairs and estimates the probability two random integers are coprime (converges toward 6/pi²).",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"import math,random; n=5000; c=sum(math.gcd(random.randint(1,99999),random.randint(1,99999))==1 for _ in range(n)); print(f'coprime={c/n:.4f} theory={6/math.pi**2:.4f}')\""
+    },
+    {
+      "id": "num-pack-b64-crc",
+      "title": "Python Base64, Hex & CRC32 Lab",
+      "type": "script",
+      "language": "python",
+      "summary": "Encodes synthetic label strings with Base64, hex, and CRC32 checksums strictly in RAM.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"import base64,zlib; m=b'joker-math-demo-01'; b=base64.b64encode(m).decode(); print('b64=',b,'hex=',m.hex()[:16],'crc32=',hex(zlib.crc32(m)&0xffffffff))\""
+    },
+    {
+      "id": "num-pack-avalanche",
+      "title": "Python SHA-256 Avalanche Test",
+      "type": "script",
+      "language": "python",
+      "summary": "Flips a single character in a synthetic string and counts how many bits changed in the SHA-256 digest.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"import hashlib; h1=int(hashlib.sha256(b'alpha-001').hexdigest(),16); h2=int(hashlib.sha256(b'alpha-002').hexdigest(),16); diff=bin(h1^h2).count('1'); print(f'bit_flips={diff}/256 ({diff/2.56:.1f}%)')\""
+    }
+  ]
+}

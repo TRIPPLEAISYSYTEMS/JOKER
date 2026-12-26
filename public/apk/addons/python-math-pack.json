@@ -1,0 +1,54 @@
+{
+  "id": "python-math-pack",
+  "name": "Python & Complex Math Pack",
+  "version": "1.0.0",
+  "category": "python",
+  "description": "Pure in-memory Python and CMD math routines: Monte Carlo Pi, Prime Sieve, Fibonacci ratios, and triangular checksum tables. Zero PII or file access.",
+  "author": "Joker",
+  "items": [
+    {
+      "id": "py-pack-pi",
+      "title": "Python Monte Carlo Pi",
+      "type": "script",
+      "language": "python",
+      "summary": "Estimates Pi in RAM using randomized unit-circle dart sampling.",
+      "repeatCount": 1,
+      "durationMinutes": 3,
+      "pressEnter": true,
+      "payload": "python -c \"import random, math; n=60000; h=sum(random.random()**2+random.random()**2<=1 for _ in range(n)); est=4*h/n; print(f'n={n} pi~={est:.6f} err={abs(math.pi-est):.6f}')\""
+    },
+    {
+      "id": "py-pack-primes",
+      "title": "Python Twin Primes Check",
+      "type": "script",
+      "language": "python",
+      "summary": "Lists primes and counts twin prime pairs up to 300 in memory.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"p=[n for n in range(2,300) if all(n%d for d in range(2,int(n**0.5)+1))]; s=set(p); tw=[(x,x+2) for x in p if x+2 in s]; print('primes=',len(p),'twins=',len(tw),'last=',tw[-5:])\""
+    },
+    {
+      "id": "py-pack-matrix",
+      "title": "Python 3x3 Matrix Trace & Det",
+      "type": "script",
+      "language": "python",
+      "summary": "Generates a random 3x3 matrix and computes trace and determinant.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"import random; m=[[random.randint(-9,9) for _ in range(3)] for _ in range(3)]; det=m[0][0]*(m[1][1]*m[2][2]-m[1][2]*m[2][1])-m[0][1]*(m[1][0]*m[2][2]-m[1][2]*m[2][0])+m[0][2]*(m[1][0]*m[2][1]-m[1][1]*m[2][0]); print('det=',det,'trace=',sum(m[i][i] for i in range(3)),m)\""
+    },
+    {
+      "id": "cmd-pack-fib-table",
+      "title": "CMD Squares & Triangular Checksum",
+      "type": "script",
+      "language": "cmd",
+      "summary": "Computes squares and triangular numbers in pure cmd.exe arithmetic.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "cmd /v:on /c \"set tot=0 & for /l %n in (1,1,10) do @set /a s=%n*%n>nul & set /a t=%n*(%n+1)/2>nul & set /a tot=!tot!+!t!>nul & echo n=%n sq=!s! tri=!t! sum=!tot!\""
+    }
+  ]
+}

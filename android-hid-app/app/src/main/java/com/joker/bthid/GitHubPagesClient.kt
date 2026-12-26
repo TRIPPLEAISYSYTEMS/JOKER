@@ -1,6 +1,7 @@
 package com.joker.bthid
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -9,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * HTTPS-only client for fetching APK update manifests and declarative pure-terminal add-on packs
@@ -34,6 +36,7 @@ object GitHubPagesClient {
     private const val MAX_PAYLOAD_CHARS = 16_000
 
     private val IPV4_LITERAL = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+    private val SHA256_HEX = Regex("""^[a-fA-F0-9]{64}$""")
 
     data class UpdateResult(
         val ok: Boolean,
@@ -194,7 +197,8 @@ object GitHubPagesClient {
             val latestName = json.optString("versionName", currentVersionName).take(32)
             val rawApkUrl = json.optString("apkUrl", "")
             val safeApkUrl = validateDownloadUrl(rawApkUrl, baseHost) ?: ""
-            val sha256 = json.optString("sha256", "").take(96)
+            val rawSha = json.optString("sha256", "").trim().lowercase()
+            val sha256 = if (SHA256_HEX.matches(rawSha)) rawSha else ""
             val notes = json.optString("notes", "").take(600)
             val publishedAt = json.optString("publishedAt", "").take(32)
             val hasUpdate = latestCode > currentVersionCode ||
@@ -402,5 +406,38 @@ object GitHubPagesClient {
             }
         }
         return Result.failure(IllegalStateException("Too many redirects."))
+    }
+
+    /**
+     * Streams a picked APK URI through SHA-256 without loading the entire file into RAM.
+     */
+    suspend fun computeSha256(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: return@withContext Result.failure(IllegalStateException("Could not open selected APK file."))
+            stream.use { input ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            val hex = digest.digest().joinToString("") { "%02x".format(it) }
+            Result.success(hex)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Constant-time comparison between expected manifest SHA-256 and computed APK SHA-256.
+     */
+    fun verifyApkHash(expectedSha256: String, actualSha256: String): Boolean {
+        val exp = expectedSha256.trim().lowercase()
+        val act = actualSha256.trim().lowercase()
+        if (!SHA256_HEX.matches(exp) || !SHA256_HEX.matches(act)) return false
+        return MessageDigest.isEqual(exp.toByteArray(Charsets.US_ASCII), act.toByteArray(Charsets.US_ASCII))
     }
 }

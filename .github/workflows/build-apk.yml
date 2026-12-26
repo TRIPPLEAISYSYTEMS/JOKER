@@ -8,6 +8,9 @@ on:
       - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -91,14 +94,54 @@ jobs:
           JOKER_VERSION_NAME: 1.0.${{ github.run_number }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
+      - name: Generate APK SHA-256 and update manifest.json
+        working-directory: .
+        shell: bash
+        env:
+          VER_CODE: ${{ github.run_number }}
+          VER_NAME: 1.0.${{ github.run_number }}
+        run: |
+          APK_PATH="android-hid-app/app/build/outputs/apk/debug/app-debug.apk"
+          SHA_FILE="android-hid-app/app/build/outputs/apk/debug/app-debug.apk.sha256"
+          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print tolower($1)}')"
+          printf '%s  app-debug.apk\n' "$APK_SHA256" > "$SHA_FILE"
+          echo "Generated APK SHA-256: $APK_SHA256"
+
+          PUB_DATE="$(date -u +%Y-%m-%d)"
+          APK_SHA256="$APK_SHA256" PUB_DATE="$PUB_DATE" node -e '
+            const fs = require("fs");
+            const p = "public/apk/manifest.json";
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            m.versionCode = Number(process.env.VER_CODE);
+            m.versionName = process.env.VER_NAME;
+            m.publishedAt = process.env.PUB_DATE;
+            m.sha256 = process.env.APK_SHA256;
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+          '
+
+      - name: Commit updated manifest.json
+        working-directory: .
+        shell: bash
+        run: |
+          if ! git diff --quiet -- public/apk/manifest.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/apk/manifest.json
+            git commit -m "chore(release): update manifest.json sha256 for build #${{ github.run_number }} [skip ci]"
+            git push || echo "Notice: could not push manifest.json update (branch protection may be enabled)."
+          fi
+
       - name: Clean temporary signing keystore
         if: always()
         shell: bash
         run: rm -f "$RUNNER_TEMP/joker-signing.jks"
 
-      - name: Upload Joker Bluetooth HID APK
+      - name: Upload Joker Bluetooth HID APK and checksum
         uses: actions/upload-artifact@v4
         with:
           name: Joker-BT-HID-APK
-          path: android-hid-app/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android-hid-app/app/build/outputs/apk/debug/app-debug.apk
+            android-hid-app/app/build/outputs/apk/debug/app-debug.apk.sha256
+            public/apk/manifest.json
           retention-days: 30

@@ -38,7 +38,11 @@ object ScriptGuardrails {
         // Commands known to stall/hang terminals or wait forever for input
         Rule(Regex("""\|\s*more\b""", RegexOption.IGNORE_CASE), "Blocked: interactive pager (| more) can stall terminal input."),
         Rule(Regex("""\bget-computerinfo\b|\bwmic\b""", RegexOption.IGNORE_CASE), "Blocked: slow WMI query can stall or hang PC during long runs."),
-        Rule(Regex("""-recurse\b""", RegexOption.IGNORE_CASE), "Blocked: recursive scan can stall terminal or exhaust memory.")
+        Rule(Regex("""-recurse\b""", RegexOption.IGNORE_CASE), "Blocked: recursive scan can stall terminal or exhaust memory."),
+
+        // Unsafe Python system, file, or network modules (pure math/stdlib allowed)
+        Rule(Regex("""\b(?:os\.system|subprocess|shutil|socket|urllib|requests|http\.client|pip\s+install)\b""", RegexOption.IGNORE_CASE), "Blocked: Python script accesses OS, network, or package installer."),
+        Rule(Regex("""\bopen\s*\(""", RegexOption.IGNORE_CASE), "Blocked: script opens files on disk.")
     )
 
     fun validate(text: String): CheckResult {

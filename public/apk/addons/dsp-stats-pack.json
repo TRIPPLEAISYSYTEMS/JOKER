@@ -1,0 +1,54 @@
+{
+  "id": "dsp-stats-pack",
+  "name": "Signal & Statistics Math Pack",
+  "version": "1.0.0",
+  "category": "python",
+  "description": "Pure in-memory Python signal processing and statistics routines: DFT frequency spectrum, EMA smoothing, linear regression with R², and cosine similarity.",
+  "author": "Joker",
+  "items": [
+    {
+      "id": "dsp-pack-dft",
+      "title": "Python DFT Frequency Spectrum",
+      "type": "script",
+      "language": "python",
+      "summary": "Synthesizes a dual-tone sine wave in RAM and runs a pure-stdlib Discrete Fourier Transform to locate peak frequencies.",
+      "repeatCount": 1,
+      "durationMinutes": 3,
+      "pressEnter": true,
+      "payload": "python -c \"import math; N=64; s=[math.sin(2*math.pi*3*n/N)+0.6*math.sin(2*math.pi*11*n/N) for n in range(N)]; m=[(k,round((sum(s[n]*math.cos(2*math.pi*k*n/N) for n in range(N))**2+sum(s[n]*math.sin(2*math.pi*k*n/N) for n in range(N))**2)**0.5,2)) for k in range(N//2)]; print('top peaks:', sorted(m,key=lambda x:-x[1])[:4])\""
+    },
+    {
+      "id": "dsp-pack-ema",
+      "title": "Python EMA & Rolling Volatility",
+      "type": "script",
+      "language": "python",
+      "summary": "Computes exponential moving average (EMA) and rolling standard deviation across a synthetic wave series.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"import math,statistics; x=[round(10+3*math.sin(i/2)+0.5*(i%3),2) for i in range(18)]; a=0.3; e=[x[0]]; [e.append(round(a*v+(1-a)*e[-1],2)) for v in x[1:]]; print('ema_last=',e[-5:],'stdev=',round(statistics.pstdev(x),3))\""
+    },
+    {
+      "id": "dsp-pack-linreg",
+      "title": "Python Linear Regression & R²",
+      "type": "script",
+      "language": "python",
+      "summary": "Fits an ordinary least-squares line to synthetic noisy points and prints slope, intercept, and R² goodness of fit.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"xs=list(range(1,13)); ys=[2.4*x+1.5+((x%3)-1)*0.6 for x in xs]; mx,my=sum(xs)/len(xs),sum(ys)/len(ys); sl=sum((x-mx)*(y-my) for x,y in zip(xs,ys))/sum((x-mx)**2 for x in xs); ic=my-sl*mx; r2=1-sum((y-(sl*x+ic))**2 for x,y in zip(xs,ys))/sum((y-my)**2 for y in ys); print(f'y={sl:.3f}x+{ic:.3f} R2={r2:.5f}')\""
+    },
+    {
+      "id": "dsp-pack-cosine",
+      "title": "Python Vector Cosine Similarity",
+      "type": "script",
+      "language": "python",
+      "summary": "Computes dot products, L2 norms, and cosine similarity between random synthetic unit vectors in pure memory.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"import math,random; a=[random.uniform(-1,1) for _ in range(8)]; b=[random.uniform(-1,1) for _ in range(8)]; dot=sum(x*y for x,y in zip(a,b)); na=math.sqrt(sum(x*x for x in a)); nb=math.sqrt(sum(x*x for x in b)); print(f'dot={dot:.4f} |a|={na:.3f} |b|={nb:.3f} cos={dot/(na*nb):.4f}')\""
+    }
+  ]
+}

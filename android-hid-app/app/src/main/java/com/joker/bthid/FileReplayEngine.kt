@@ -46,16 +46,16 @@ object FileReplayEngine {
     )
 
     val SAMPLE_PS: ParsedFile = ParsedFile(
-        fileName = "health_check.ps1",
+        fileName = "terminal_pulse.ps1",
         sourceType = "script",
         sheets = mapOf(
             "Lines" to listOf(
-                listOf("# Workstation System Health Check"),
+                listOf("# Pure Terminal Synthetic Pulse (Zero PII / No Files)"),
                 listOf("Get-Date -Format \"yyyy-MM-dd HH:mm:ss\""),
-                listOf("Get-ChildItem -File | Select-Object -First 10 Name, Length"),
-                listOf("Get-PSDrive -PSProvider FileSystem | Select Name, Free"),
-                listOf("Get-Process | Sort-Object CPU -Desc | Select -First 5 Name"),
-                listOf("winget upgrade")
+                listOf("1..3 | ForEach-Object { Write-Host \"[CHECK #\$_] latency=\$(Get-Random -Min 5 -Max 38)ms\" }"),
+                listOf("[PSCustomObject]@{ ok = \$true; batch = (Get-Random -Min 10 -Max 99) } | ConvertTo-Json -Compress"),
+                listOf("(2..40 | Where-Object { \$n = \$_; -not (2..6 | Where-Object { \$n -ne \$_ -and \$n % \$_ -eq 0 }) }) -join ', '"),
+                listOf("Write-Host \"Pulse complete.\" -ForegroundColor Green")
             )
         ),
         sheetOrder = listOf("Lines"),

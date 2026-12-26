@@ -1,6 +1,8 @@
 package com.joker.bthid
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -23,8 +25,10 @@ import kotlin.random.Random
 
 /**
  * Full-screen hardware-friendly Canvas screensaver rendering a lively 32-card
- * deck with ornate patterned & rune-etched card backs, custom vector suits,
- * illustrated royal court faces (J, Q, K), and a standout gilded Ace of Spades.
+ * deck with ornate patterned & rune-etched card backs, beaded filigree borders,
+ * custom vector suits, illustrated royal court faces (J, Q, K), a gilded Ace of
+ * Spades that shuffles naturally through every layer, and two Joker cards
+ * featuring the actual Joker app logo.
  */
 class DeckShuffleWallpaperView @JvmOverloads constructor(
     context: Context,
@@ -40,11 +44,11 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         DIAMOND_RIBBON
     }
 
-    private enum class Suit(val isRed: Boolean) {
-        SPADE(false),
-        HEART(true),
-        DIAMOND(true),
-        CLUB(false)
+    private enum class Suit(val isRed: Boolean, val label: String) {
+        SPADE(false, "SPADE"),
+        HEART(true, "HEART"),
+        DIAMOND(true, "DIAMOND"),
+        CLUB(false, "CLUB")
     }
 
     private data class CardSpec(
@@ -59,7 +63,9 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         val phaseOffset: Float,
         val flipPeriodSec: Float,
         val flipPhaseOffset: Float,
-        val isHeroAce: Boolean
+        val isHeroAce: Boolean,
+        val isJoker: Boolean,
+        val jokerDarkStyle: Boolean
     )
 
     private data class Pose(
@@ -96,44 +102,65 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     private val crimsonColor = Color.parseColor("#E11D48")
     private val deepCrimson = Color.parseColor("#9F1239")
     private val cyanGlow = Color.parseColor("#22D3EE")
+    private val violetGlow = Color.parseColor("#A855F7")
+    private val magentaGlow = Color.parseColor("#EC4899")
+    private val emeraldGem = Color.parseColor("#10B981")
 
-    // Balanced 32-card show deck led by a hero Ace of Spades + rich royal court mix
+    // 32-card show deck: 1 gilded Ace of Spades + 2 App-Logo Jokers + K/Q/J court + Aces + ornate pips
+    // None of them are pinned on top — every card shuffles naturally across layers.
     private val cards: List<CardSpec> = List(32) { idx ->
         val colors = palettePairs[idx % palettePairs.size]
-        val isHero = idx == 0
+        val isHeroAce = idx == 0
+        val isJoker = idx == 1 || idx == 2
+        val jokerDark = idx == 1
         val rank = when {
-            isHero -> "A"
-            idx in 1..4 -> "K"
-            idx in 5..8 -> "Q"
-            idx in 9..12 -> "J"
-            idx in 13..15 -> "A"
+            isHeroAce -> "A"
+            isJoker -> "JOKER"
+            idx in 3..6 -> "K"
+            idx in 7..10 -> "Q"
+            idx in 11..14 -> "J"
+            idx in 15..17 -> "A"
             idx % 4 == 0 -> "10"
             idx % 4 == 1 -> "9"
             idx % 4 == 2 -> "8"
             else -> "7"
         }
-        val suit = if (isHero) {
-            Suit.SPADE
-        } else {
-            Suit.entries[(idx + (idx / 4)) % Suit.entries.size]
+        val suit = when {
+            isHeroAce -> Suit.SPADE
+            idx == 15 -> Suit.HEART
+            idx == 16 -> Suit.DIAMOND
+            idx == 17 -> Suit.CLUB
+            else -> Suit.entries[(idx + (idx / 4)) % Suit.entries.size]
         }
         CardSpec(
             id = idx,
-            primaryColor = if (isHero) Color.parseColor("#1E1B4B") else colors.first,
-            secondaryColor = if (isHero) Color.parseColor("#090D16") else colors.second,
-            accentGold = if (isHero) brightGold else goldColor,
+            primaryColor = when {
+                isHeroAce -> Color.parseColor("#1E1B4B")
+                isJoker && jokerDark -> Color.parseColor("#581C87")
+                isJoker -> Color.parseColor("#0E7490")
+                else -> colors.first
+            },
+            secondaryColor = when {
+                isHeroAce -> Color.parseColor("#090D16")
+                isJoker && jokerDark -> Color.parseColor("#0F172A")
+                isJoker -> Color.parseColor("#4C0519")
+                else -> colors.second
+            },
+            accentGold = if (isHeroAce || isJoker) brightGold else goldColor,
             rank = rank,
             suit = suit,
             backStyle = idx % 4,
-            baseFaceUp = isHero || idx in 1..12 || idx % 3 != 0,
+            baseFaceUp = isHeroAce || isJoker || idx in 3..17 || idx % 3 != 0,
             phaseOffset = idx / 32f,
-            flipPeriodSec = if (isHero) 9.5f else 6.8f + (idx % 5) * 1.35f,
-            flipPhaseOffset = (idx * 0.83f) % 10f,
-            isHeroAce = isHero
+            flipPeriodSec = if (isHeroAce || isJoker) 9.2f + idx * 0.6f else 6.6f + (idx % 5) * 1.4f,
+            flipPhaseOffset = (idx * 0.87f) % 10f,
+            isHeroAce = isHeroAce,
+            isJoker = isJoker,
+            jokerDarkStyle = jokerDark
         )
     }
 
-    private val sparkles: List<Sparkle> = List(26) { i ->
+    private val sparkles: List<Sparkle> = List(30) { i ->
         val col = when (i % 4) {
             0 -> brightGold
             1 -> cyanGlow
@@ -143,7 +170,7 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         Sparkle(
             nx = ((i * 37) % 100) / 100f,
             ny = ((i * 53 + 17) % 100) / 100f,
-            radiusFactor = 0.004f + (i % 4) * 0.0022f,
+            radiusFactor = 0.0038f + (i % 4) * 0.0022f,
             speed = 0.6f + (i % 5) * 0.25f,
             phase = i * 0.71f,
             color = col
@@ -174,6 +201,9 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     private val fallVelY = FloatArray(32)
     private val fallSpin = FloatArray(32)
 
+    private var jokerLogoBitmap: Bitmap? = null
+    private var logoLoadAttempted = false
+
     /** Fired immediately on tap BEFORE the fall animation finishes so timers cannot resurrect the deck. */
     var onDismissStarted: (() -> Unit)? = null
     /** Fired after the fall animation completes and the overlay hides. */
@@ -182,6 +212,7 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sparklePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
@@ -212,9 +243,11 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     private val cardRect = RectF()
     private val innerRect = RectF()
     private val innerRect2 = RectF()
+    private val logoDestRect = RectF()
     private val workPath = Path()
     private val pipPath = Path()
     private val shimmerPath = Path()
+    private val clipPath = Path()
     private val pillRect = RectF()
 
     private val frameRunnable = object : Runnable {
@@ -242,6 +275,17 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         }
     }
 
+    private fun ensureLogoLoaded() {
+        if (logoLoadAttempted) return
+        logoLoadAttempted = true
+        jokerLogoBitmap = try {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            BitmapFactory.decodeResource(resources, R.drawable.ic_launcher_foreground, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun isShowingOrFalling(): Boolean = visibility == VISIBLE && (isActive || isFalling)
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -258,7 +302,6 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         isFalling = true
         fallElapsedSec = 0f
         isActive = false
-        // Notify host immediately so idle/telemetry loops cannot pop the deck right back up.
         onDismissStarted?.invoke()
         animate().cancel()
         alpha = 1f
@@ -292,7 +335,6 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     }
 
     fun setActiveState(active: Boolean, paused: Boolean, dark: Boolean) {
-        // Never interrupt an active drop animation with a background state tick.
         if (isFalling) {
             isDark = dark
             return
@@ -312,6 +354,8 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
             }
             return
         }
+
+        ensureLogoLoaded()
 
         if (visibility != VISIBLE) {
             animate().cancel()
@@ -346,6 +390,7 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
+            ensureLogoLoaded()
             recomputeTargets(Pattern.entries[currentPatternIdx], clockSec)
             for (i in 0 until 32) {
                 startPoses[i] = targetPoses[i].copy()
@@ -427,36 +472,26 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         val cy = h * 0.5f
         val minDim = min(w, h)
 
+        // Every single card — including Ace of Spades and both Jokers — shuffles naturally
+        // through every formation and z-order layer (no card permanently pinned on top).
         for (cardIdx in 0 until 32) {
-            val isHero = cards[cardIdx].isHeroAce
+            val spec = cards[cardIdx]
             val slot = shuffledOrder[cardIdx]
             val norm = slot / 31f
             val pose = targetPoses[cardIdx]
-
-            if (isHero) {
-                // Keep the Ace of Spades prominently featured near the golden center arc
-                val driftX = sin(tSec * 0.72f) * minDim * 0.08f
-                val driftY = cos(tSec * 0.58f) * h * 0.035f
-                pose.x = cx + driftX
-                pose.y = cy - h * 0.03f + driftY
-                pose.angleDeg = sin(tSec * 0.85f) * 9f
-                pose.scale = 1.15f + sin(tSec * 1.6f) * 0.04f
-                pose.alpha = 1f
-                pose.zOrder = 99f
-                continue
-            }
+            val subtleEmphasis = if (spec.isHeroAce || spec.isJoker) 1.07f else 1f
 
             when (pattern) {
                 Pattern.FAN_ARC -> {
-                    val spreadDeg = 142f
+                    val spreadDeg = 144f
                     val deg = -spreadDeg * 0.5f + norm * spreadDeg + sin(tSec * 1.25f + norm * 4.5f) * 3.5f
                     val rad = Math.toRadians((deg - 90.0))
                     val radius = minDim * 0.45f
                     pose.x = cx + cos(rad).toFloat() * radius * 0.94f
-                    pose.y = cy + h * 0.16f + sin(rad).toFloat() * radius * 0.88f
+                    pose.y = cy + h * 0.15f + sin(rad).toFloat() * radius * 0.88f
                     pose.angleDeg = deg * 0.74f
-                    pose.scale = 0.84f + 0.18f * (1f - abs(norm - 0.5f) * 2f)
-                    pose.alpha = 0.94f
+                    pose.scale = (0.84f + 0.18f * (1f - abs(norm - 0.5f) * 2f)) * subtleEmphasis
+                    pose.alpha = 0.95f
                     pose.zOrder = slot.toFloat()
                 }
                 Pattern.RIFFLE_WEAVE -> {
@@ -467,19 +502,19 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                     pose.x = lerp(laneX, cx + (if (isLeft) -22f else 22f), weaveProgress)
                     pose.y = h * 0.14f + (rank / 15f) * (h * 0.68f)
                     pose.angleDeg = (if (isLeft) -20f else 20f) * (1f - weaveProgress * 0.65f)
-                    pose.scale = 0.80f + weaveProgress * 0.18f
-                    pose.alpha = 0.94f
+                    pose.scale = (0.81f + weaveProgress * 0.18f) * subtleEmphasis
+                    pose.alpha = 0.95f
                     pose.zOrder = (rank * 2 + if (isLeft) 0 else 1).toFloat()
                 }
                 Pattern.SPIRAL_VORTEX -> {
                     val goldenAngle = 2.3999632f
                     val angle = slot * goldenAngle + tSec * 0.62f
-                    val r = (0.20f + 0.80f * sqrt(norm)) * minDim * 0.46f
+                    val r = (0.14f + 0.86f * sqrt(norm)) * minDim * 0.46f
                     pose.x = cx + cos(angle) * r
                     pose.y = cy + sin(angle) * r * (h / w).coerceIn(0.86f, 1.32f)
                     pose.angleDeg = Math.toDegrees(angle.toDouble()).toFloat() + 90f
-                    pose.scale = 0.68f + 0.36f * norm
-                    pose.alpha = 0.86f + 0.14f * norm
+                    pose.scale = (0.69f + 0.36f * norm) * subtleEmphasis
+                    pose.alpha = 0.88f + 0.12f * norm
                     pose.zOrder = slot.toFloat()
                 }
                 Pattern.ORBIT_RINGS -> {
@@ -489,13 +524,13 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                     val baseAngle = (ringIdx.toFloat() / ringCount) * (2f * PI.toFloat())
                     val spin = tSec * (if (outer) 0.48f else -0.74f)
                     val angle = baseAngle + spin
-                    val rx = minDim * (if (outer) 0.41f else 0.24f)
-                    val ry = h * (if (outer) 0.35f else 0.21f)
+                    val rx = minDim * (if (outer) 0.41f else 0.22f)
+                    val ry = h * (if (outer) 0.35f else 0.20f)
                     pose.x = cx + cos(angle) * rx
                     pose.y = cy + sin(angle) * ry
                     pose.angleDeg = Math.toDegrees(angle.toDouble()).toFloat() + 90f
-                    pose.scale = if (outer) 0.78f else 0.90f
-                    pose.alpha = 0.92f
+                    pose.scale = (if (outer) 0.79f else 0.92f) * subtleEmphasis
+                    pose.alpha = 0.93f
                     pose.zOrder = if (outer) slot.toFloat() else (32f + slot)
                 }
                 Pattern.CASCADE_GRID -> {
@@ -509,8 +544,8 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                     pose.x = w * 0.09f + col * cellW + cellW * 0.5f + sway
                     pose.y = h * 0.11f + row * cellH + cellH * 0.5f
                     pose.angleDeg = ((col - 1.5f) * 6.5f) + sin(tSec * 1.1f + slot * 0.35f) * 5.5f
-                    pose.scale = 0.76f
-                    pose.alpha = 0.90f
+                    pose.scale = 0.77f * subtleEmphasis
+                    pose.alpha = 0.91f
                     pose.zOrder = (row * cols + col).toFloat()
                 }
                 Pattern.DIAMOND_RIBBON -> {
@@ -521,8 +556,8 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                     pose.x = cx + diag * 0.74f - perp * 0.55f
                     pose.y = cy + diag * 0.78f + perp * 0.55f
                     pose.angleDeg = -32f + cos(waveT) * 24f
-                    pose.scale = 0.82f + 0.15f * ((sin(waveT) + 1f) * 0.5f)
-                    pose.alpha = 0.94f
+                    pose.scale = (0.83f + 0.15f * ((sin(waveT) + 1f) * 0.5f)) * subtleEmphasis
+                    pose.alpha = 0.95f
                     pose.zOrder = slot.toFloat()
                 }
             }
@@ -539,7 +574,7 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         bgPaint.shader = RadialGradient(
             w * 0.5f,
             h * 0.45f,
-            maxOf(w, h) * 0.72f,
+            maxOf(w, h) * 0.74f,
             if (isDark) Color.argb(238, 24, 18, 52) else Color.argb(236, 248, 244, 232),
             if (isDark) Color.argb(246, 5, 7, 14) else Color.argb(242, 221, 228, 242),
             Shader.TileMode.CLAMP
@@ -547,23 +582,21 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         canvas.drawRect(0f, 0f, w, h, bgPaint)
         bgPaint.shader = null
 
-        // Subtle floating arcane sparkles behind the deck
         val minDim = min(w, h)
         for (sp in sparkles) {
             val pulse = (sin(clockSec * sp.speed + sp.phase) + 1f) * 0.5f
             val sx = sp.nx * w + sin(clockSec * 0.4f + sp.phase) * 18f
             val sy = sp.ny * h + cos(clockSec * 0.35f + sp.phase) * 18f
             val sr = minDim * sp.radiusFactor * (0.65f + pulse * 0.75f)
-            sparklePaint.color = withAlpha(sp.color, ((0.18f + pulse * 0.52f) * 255).toInt())
+            sparklePaint.color = withAlpha(sp.color, ((0.18f + pulse * 0.54f) * 255).toInt())
             canvas.drawCircle(sx, sy, sr, sparklePaint)
         }
 
-        // Painter's algorithm sort by zOrder
         sortedIndices.sortWith { a, b ->
             renderPoses[a].zOrder.compareTo(renderPoses[b].zOrder)
         }
 
-        val cardW = (minDim * 0.19f).coerceIn(88f, 162f)
+        val cardW = (minDim * 0.195f).coerceIn(90f, 166f)
         val cardH = cardW * 1.42f
         val cornerR = cardW * 0.115f
 
@@ -573,12 +606,10 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
             val drawAlpha = (pose.alpha * 255f).toInt().coerceIn(0, 255)
             if (drawAlpha <= 2) continue
 
-            // Smooth periodic 3D card flip illusion showing both ornate rune back and royal front
             val flipCycle = (clockSec + spec.flipPhaseOffset) % spec.flipPeriodSec
             val flipScaleX: Float
             val showFace: Boolean
-            if (spec.isHeroAce) {
-                // Hero A♠ stays proudly face-up most of the time, doing one dramatic spin flip per cycle
+            if (spec.isHeroAce || spec.isJoker) {
                 if (flipCycle < 0.78f) {
                     val p = flipCycle / 0.78f
                     val cosA = cos(p * 2.0 * PI).toFloat()
@@ -606,35 +637,36 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
             canvas.rotate(pose.angleDeg)
             canvas.scale(pose.scale, pose.scale)
 
-            // Shimmering arcane aura specifically behind the hero Ace of Spades
-            if (spec.isHeroAce && !isFalling) {
-                val glowPulse = (sin(clockSec * 2.4f) + 1f) * 0.5f
-                val auraR = cardH * (0.72f + glowPulse * 0.09f)
+            // Subtle halo for Ace of Spades and both Jokers whenever they surface in the shuffle
+            if ((spec.isHeroAce || spec.isJoker) && !isFalling) {
+                val glowPulse = (sin(clockSec * 2.3f + spec.id) + 1f) * 0.5f
+                val auraR = cardH * (0.64f + glowPulse * 0.08f)
+                val innerGlow = if (spec.isJoker) {
+                    if (spec.jokerDarkStyle) magentaGlow else cyanGlow
+                } else {
+                    brightGold
+                }
+                val outerGlow = if (spec.isJoker) violetGlow else cyanGlow
                 auraPaint.shader = RadialGradient(
-                    0f,
-                    0f,
-                    auraR,
+                    0f, 0f, auraR,
                     intArrayOf(
-                        withAlpha(brightGold, (105 + glowPulse * 65).toInt()),
-                        withAlpha(cyanGlow, (58 + glowPulse * 35).toInt()),
+                        withAlpha(innerGlow, (82 + glowPulse * 50).toInt()),
+                        withAlpha(outerGlow, (44 + glowPulse * 28).toInt()),
                         Color.TRANSPARENT
                     ),
-                    floatArrayOf(0f, 0.52f, 1f),
+                    floatArrayOf(0f, 0.54f, 1f),
                     Shader.TileMode.CLAMP
                 )
                 canvas.drawCircle(0f, 0f, auraR, auraPaint)
                 auraPaint.shader = null
             }
 
-            // Horizontal 3D flip foreshortening
             canvas.scale(flipScaleX, 1f)
-
             cardRect.set(-cardW * 0.5f, -cardH * 0.5f, cardW * 0.5f, cardH * 0.5f)
 
-            // Soft layered drop shadow
-            shadowPaint.color = Color.argb((drawAlpha * 0.45f).toInt(), 0, 0, 0)
+            shadowPaint.color = Color.argb((drawAlpha * 0.46f).toInt(), 0, 0, 0)
             canvas.save()
-            canvas.translate(cardW * 0.035f, cardW * 0.065f)
+            canvas.translate(cardW * 0.036f, cardW * 0.066f)
             canvas.drawRoundRect(cardRect, cornerR, cornerR, shadowPaint)
             canvas.restore()
 
@@ -644,7 +676,6 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 drawCardBack(canvas, spec, cardW, cardH, cornerR, drawAlpha)
             }
 
-            // Diagonal live light-sheen sweep
             val sweepPos = ((clockSec * 0.45f + spec.phaseOffset * 3.1f) % 2.4f) - 0.7f
             if (sweepPos in -0.5f..1.4f) {
                 canvas.save()
@@ -653,11 +684,8 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 canvas.clipPath(shimmerPath)
                 val sx = cardRect.left + cardW * sweepPos
                 shimmerPaint.shader = LinearGradient(
-                    sx - cardW * 0.25f,
-                    cardRect.top,
-                    sx + cardW * 0.25f,
-                    cardRect.bottom,
-                    intArrayOf(Color.TRANSPARENT, Color.argb((drawAlpha * 0.16f).toInt(), 255, 255, 255), Color.TRANSPARENT),
+                    sx - cardW * 0.25f, cardRect.top, sx + cardW * 0.25f, cardRect.bottom,
+                    intArrayOf(Color.TRANSPARENT, Color.argb((drawAlpha * 0.17f).toInt(), 255, 255, 255), Color.TRANSPARENT),
                     null,
                     Shader.TileMode.CLAMP
                 )
@@ -697,12 +725,8 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         cornerR: Float,
         drawAlpha: Int
     ) {
-        // Rich jewelled gradient base
         cardFillPaint.shader = LinearGradient(
-            cardRect.left,
-            cardRect.top,
-            cardRect.right,
-            cardRect.bottom,
+            cardRect.left, cardRect.top, cardRect.right, cardRect.bottom,
             withAlpha(spec.primaryColor, drawAlpha),
             withAlpha(spec.secondaryColor, drawAlpha),
             Shader.TileMode.CLAMP
@@ -710,29 +734,30 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         canvas.drawRoundRect(cardRect, cornerR, cornerR, cardFillPaint)
         cardFillPaint.shader = null
 
-        // Outer ivory/gold border
+        // Outer border
         cardBorderPaint.strokeWidth = cardW * 0.028f
-        cardBorderPaint.color = withAlpha(if (spec.isHeroAce) brightGold else Color.parseColor("#F8FAFC"), (drawAlpha * 0.92f).toInt())
+        cardBorderPaint.color = withAlpha(if (spec.isHeroAce || spec.isJoker) brightGold else Color.parseColor("#F8FAFC"), (drawAlpha * 0.94f).toInt())
         canvas.drawRoundRect(cardRect, cornerR, cornerR, cardBorderPaint)
 
-        // Inner gilded double frame
-        innerRect.set(cardRect.left + cardW * 0.08f, cardRect.top + cardW * 0.08f, cardRect.right - cardW * 0.08f, cardRect.bottom - cardW * 0.08f)
-        innerRect2.set(cardRect.left + cardW * 0.13f, cardRect.top + cardW * 0.13f, cardRect.right - cardW * 0.13f, cardRect.bottom - cardW * 0.13f)
+        // Inner gilded double frame + beaded border dots
+        innerRect.set(cardRect.left + cardW * 0.075f, cardRect.top + cardW * 0.075f, cardRect.right - cardW * 0.075f, cardRect.bottom - cardW * 0.075f)
+        innerRect2.set(cardRect.left + cardW * 0.132f, cardRect.top + cardW * 0.132f, cardRect.right - cardW * 0.132f, cardRect.bottom - cardW * 0.132f)
         thinStrokePaint.strokeWidth = cardW * 0.015f
-        thinStrokePaint.color = withAlpha(spec.accentGold, (drawAlpha * 0.85f).toInt())
+        thinStrokePaint.color = withAlpha(spec.accentGold, (drawAlpha * 0.88f).toInt())
         canvas.drawRoundRect(innerRect, cornerR * 0.65f, cornerR * 0.65f, thinStrokePaint)
         thinStrokePaint.strokeWidth = cardW * 0.009f
-        thinStrokePaint.color = withAlpha(brightGold, (drawAlpha * 0.55f).toInt())
+        thinStrokePaint.color = withAlpha(brightGold, (drawAlpha * 0.6f).toInt())
         canvas.drawRoundRect(innerRect2, cornerR * 0.45f, cornerR * 0.45f, thinStrokePaint)
+        drawFrameBeading(canvas, innerRect, innerRect2, cardW * 0.012f, withAlpha(brightGold, (drawAlpha * 0.72f).toInt()))
 
-        // Subtle diamond cross-hatch lattice clipped inside innerRect2
+        // Diamond cross-hatch lattice clipped inside innerRect2
         canvas.save()
         workPath.reset()
         workPath.addRoundRect(innerRect2, cornerR * 0.45f, cornerR * 0.45f, Path.Direction.CW)
         canvas.clipPath(workPath)
         thinStrokePaint.strokeWidth = cardW * 0.007f
-        thinStrokePaint.color = withAlpha(Color.WHITE, (drawAlpha * 0.16f).toInt())
-        val step = cardW * 0.16f
+        thinStrokePaint.color = withAlpha(Color.WHITE, (drawAlpha * 0.17f).toInt())
+        val step = cardW * 0.14f
         var x = -cardH
         while (x < cardH) {
             canvas.drawLine(x, innerRect2.top, x + cardH * 0.72f, innerRect2.bottom, thinStrokePaint)
@@ -741,76 +766,74 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         }
         canvas.restore()
 
-        // 4 alternating ornate centerpiece styles
+        // Soft glowing core behind the emblem
+        auraPaint.shader = RadialGradient(
+            0f, 0f, cardW * 0.34f,
+            withAlpha(if (spec.isJoker) cyanGlow else spec.accentGold, (drawAlpha * 0.25f).toInt()),
+            Color.TRANSPARENT,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(0f, 0f, cardW * 0.34f, auraPaint)
+        auraPaint.shader = null
+
         val ringR = cardW * 0.24f
-        val runeColor = withAlpha(brightGold, (drawAlpha * 0.90f).toInt())
+        val runeColor = withAlpha(brightGold, (drawAlpha * 0.92f).toInt())
         when (spec.backStyle) {
             0 -> {
-                // Arcane Compass + 8-point starburst + corner runes
-                drawStarburst(canvas, 0f, 0f, ringR * 1.15f, ringR * 0.45f, 8, withAlpha(spec.accentGold, (drawAlpha * 0.85f).toInt()))
-                thinStrokePaint.strokeWidth = cardW * 0.014f
+                drawStarburst(canvas, 0f, 0f, ringR * 1.18f, ringR * 0.46f, 8, withAlpha(spec.accentGold, (drawAlpha * 0.86f).toInt()))
+                thinStrokePaint.strokeWidth = cardW * 0.015f
                 thinStrokePaint.color = runeColor
                 canvas.drawCircle(0f, 0f, ringR, thinStrokePaint)
                 canvas.drawCircle(0f, 0f, ringR * 0.62f, thinStrokePaint)
                 drawRuneRing(canvas, ringR * 0.81f, 8, cardW * 0.068f, spec.id, runeColor)
+                fillPaint.color = withAlpha(cyanGlow, (drawAlpha * 0.8f).toInt())
+                canvas.drawCircle(0f, 0f, cardW * 0.042f, fillPaint)
             }
             1 -> {
-                // Nested diamond seal + Elder lattice
                 thinStrokePaint.strokeWidth = cardW * 0.016f
                 thinStrokePaint.color = runeColor
-                drawDiamond(canvas, 0f, 0f, cardW * 0.30f, cardH * 0.32f, thinStrokePaint)
-                drawDiamond(canvas, 0f, 0f, cardW * 0.20f, cardH * 0.22f, thinStrokePaint)
-                fillPaint.color = withAlpha(spec.accentGold, (drawAlpha * 0.75f).toInt())
-                drawDiamond(canvas, 0f, 0f, cardW * 0.09f, cardH * 0.10f, fillPaint)
+                drawDiamond(canvas, 0f, 0f, cardW * 0.31f, cardH * 0.33f, thinStrokePaint)
+                drawDiamond(canvas, 0f, 0f, cardW * 0.21f, cardH * 0.23f, thinStrokePaint)
+                fillPaint.color = withAlpha(spec.accentGold, (drawAlpha * 0.78f).toInt())
+                drawDiamond(canvas, 0f, 0f, cardW * 0.095f, cardH * 0.105f, fillPaint)
                 drawRuneGlyph(canvas, -cardW * 0.22f, -cardH * 0.27f, cardW * 0.09f, spec.id, runeColor)
                 drawRuneGlyph(canvas, cardW * 0.22f, -cardH * 0.27f, cardW * 0.09f, spec.id + 3, runeColor)
                 drawRuneGlyph(canvas, -cardW * 0.22f, cardH * 0.27f, cardW * 0.09f, spec.id + 5, runeColor)
                 drawRuneGlyph(canvas, cardW * 0.22f, cardH * 0.27f, cardW * 0.09f, spec.id + 7, runeColor)
             }
             2 -> {
-                // Sunburst medallion with cardinal runes
                 thinStrokePaint.strokeWidth = cardW * 0.011f
-                thinStrokePaint.color = withAlpha(brightGold, (drawAlpha * 0.55f).toInt())
-                for (r in 0 until 12) {
-                    val a = r * (PI / 6.0)
-                    val len = if (r % 2 == 0) cardW * 0.33f else cardW * 0.25f
+                thinStrokePaint.color = withAlpha(brightGold, (drawAlpha * 0.6f).toInt())
+                for (r in 0 until 16) {
+                    val a = r * (PI / 8.0)
+                    val len = if (r % 2 == 0) cardW * 0.34f else cardW * 0.25f
                     canvas.drawLine(
-                        cos(a).toFloat() * ringR * 0.5f,
-                        sin(a).toFloat() * ringR * 0.5f,
-                        cos(a).toFloat() * len,
-                        sin(a).toFloat() * len,
+                        cos(a).toFloat() * ringR * 0.48f, sin(a).toFloat() * ringR * 0.48f,
+                        cos(a).toFloat() * len, sin(a).toFloat() * len,
                         thinStrokePaint
                     )
                 }
-                fillPaint.color = withAlpha(spec.secondaryColor, (drawAlpha * 0.88f).toInt())
+                fillPaint.color = withAlpha(spec.secondaryColor, (drawAlpha * 0.9f).toInt())
                 canvas.drawCircle(0f, 0f, ringR * 0.68f, fillPaint)
                 thinStrokePaint.strokeWidth = cardW * 0.018f
                 thinStrokePaint.color = runeColor
                 canvas.drawCircle(0f, 0f, ringR * 0.68f, thinStrokePaint)
-                drawRuneGlyph(canvas, 0f, 0f, cardW * 0.14f, spec.id + 1, runeColor)
+                drawRuneGlyph(canvas, 0f, 0f, cardW * 0.145f, spec.id + 1, runeColor)
             }
             else -> {
-                // Dual-crescent hexagram runic seal
                 thinStrokePaint.strokeWidth = cardW * 0.015f
                 thinStrokePaint.color = runeColor
-                drawHexagram(canvas, 0f, 0f, cardW * 0.27f, thinStrokePaint)
-                canvas.drawCircle(0f, 0f, cardW * 0.29f, thinStrokePaint)
-                drawRuneGlyph(canvas, 0f, -cardH * 0.30f, cardW * 0.095f, spec.id + 2, runeColor)
-                drawRuneGlyph(canvas, 0f, cardH * 0.30f, cardW * 0.095f, spec.id + 4, runeColor)
-                fillPaint.color = withAlpha(brightGold, (drawAlpha * 0.9f).toInt())
-                canvas.drawCircle(0f, 0f, cardW * 0.045f, fillPaint)
+                drawHexagram(canvas, 0f, 0f, cardW * 0.275f, thinStrokePaint)
+                canvas.drawCircle(0f, 0f, cardW * 0.295f, thinStrokePaint)
+                drawRuneGlyph(canvas, 0f, -cardH * 0.305f, cardW * 0.095f, spec.id + 2, runeColor)
+                drawRuneGlyph(canvas, 0f, cardH * 0.305f, cardW * 0.095f, spec.id + 4, runeColor)
+                fillPaint.color = withAlpha(brightGold, (drawAlpha * 0.92f).toInt())
+                canvas.drawCircle(0f, 0f, cardW * 0.048f, fillPaint)
             }
         }
 
-        // Tiny gold corner rosettes on every back
-        fillPaint.color = withAlpha(brightGold, (drawAlpha * 0.88f).toInt())
-        val cxOff = innerRect2.right - cardW * 0.055f
-        val cyOff = innerRect2.bottom - cardW * 0.055f
-        val dotR = cardW * 0.021f
-        canvas.drawCircle(-cxOff, -cyOff, dotR, fillPaint)
-        canvas.drawCircle(cxOff, -cyOff, dotR, fillPaint)
-        canvas.drawCircle(-cxOff, cyOff, dotR, fillPaint)
-        canvas.drawCircle(cxOff, cyOff, dotR, fillPaint)
+        // Miniature corner trefoil rosettes
+        drawCornerFlourishes(canvas, innerRect2, cardW * 0.055f, withAlpha(brightGold, (drawAlpha * 0.85f).toInt()))
     }
 
     // ============================== DESIGNED CARD FRONTS ==============================
@@ -822,15 +845,19 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         cornerR: Float,
         drawAlpha: Int
     ) {
-        // Tactile ivory parchment for regular cards; royal obsidian-gold for hero Ace of Spades
+        if (spec.isJoker) {
+            drawJokerCard(canvas, spec, cardW, cardH, cornerR, drawAlpha)
+            return
+        }
+
         val topBg = when {
             spec.isHeroAce -> Color.parseColor("#18162E")
             isDark -> Color.parseColor("#FAF6EE")
             else -> Color.parseColor("#FFFFFF")
         }
         val botBg = when {
-            spec.isHeroAce -> Color.parseColor("#0B0D18")
-            isDark -> Color.parseColor("#EDE4D0")
+            spec.isHeroAce -> Color.parseColor("#0A0D18")
+            isDark -> Color.parseColor("#EBE0C8")
             else -> Color.parseColor("#F1F5F9")
         }
         cardFillPaint.shader = LinearGradient(
@@ -842,19 +869,37 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         canvas.drawRoundRect(cardRect, cornerR, cornerR, cardFillPaint)
         cardFillPaint.shader = null
 
+        // Subtle antique parchment grain hairlines on non-dark fronts
+        if (!spec.isHeroAce) {
+            thinStrokePaint.strokeWidth = cardW * 0.005f
+            thinStrokePaint.color = withAlpha(goldColor, (drawAlpha * 0.14f).toInt())
+            var gy = -cardH * 0.36f
+            while (gy <= cardH * 0.36f) {
+                canvas.drawLine(-cardW * 0.42f, gy, cardW * 0.42f, gy, thinStrokePaint)
+                gy += cardH * 0.12f
+            }
+        }
+
         // Outer metallic/color frame
-        cardBorderPaint.strokeWidth = if (spec.isHeroAce) cardW * 0.032f else cardW * 0.02f
+        cardBorderPaint.strokeWidth = if (spec.isHeroAce) cardW * 0.032f else cardW * 0.022f
         cardBorderPaint.color = withAlpha(
             if (spec.isHeroAce) brightGold else if (spec.suit.isRed) deepCrimson else spec.primaryColor,
             drawAlpha
         )
         canvas.drawRoundRect(cardRect, cornerR, cornerR, cardBorderPaint)
 
-        // Inner gilded hairline frame
-        innerRect.set(cardRect.left + cardW * 0.075f, cardRect.top + cardW * 0.07f, cardRect.right - cardW * 0.075f, cardRect.bottom - cardW * 0.07f)
-        thinStrokePaint.strokeWidth = if (spec.isHeroAce) cardW * 0.015f else cardW * 0.009f
-        thinStrokePaint.color = withAlpha(if (spec.isHeroAce) goldColor else spec.primaryColor, (drawAlpha * if (spec.isHeroAce) 0.9f else 0.34f).toInt())
+        // Inner gilded hairline frame + corner filigree flourishes + midpoint beads
+        innerRect.set(cardRect.left + cardW * 0.072f, cardRect.top + cardW * 0.068f, cardRect.right - cardW * 0.072f, cardRect.bottom - cardW * 0.068f)
+        thinStrokePaint.strokeWidth = if (spec.isHeroAce) cardW * 0.015f else cardW * 0.01f
+        val frameTone = if (spec.isHeroAce) goldColor else spec.primaryColor
+        thinStrokePaint.color = withAlpha(frameTone, (drawAlpha * if (spec.isHeroAce) 0.92f else 0.38f).toInt())
         canvas.drawRoundRect(innerRect, cornerR * 0.65f, cornerR * 0.65f, thinStrokePaint)
+        drawCornerFlourishes(canvas, innerRect, cardW * 0.045f, withAlpha(if (spec.isHeroAce) brightGold else goldColor, (drawAlpha * if (spec.isHeroAce) 0.9f else 0.55f).toInt()))
+
+        // Midpoint frame diamonds
+        fillPaint.color = withAlpha(goldColor, (drawAlpha * if (spec.isHeroAce) 0.9f else 0.45f).toInt())
+        drawDiamond(canvas, 0f, innerRect.top, cardW * 0.026f, cardW * 0.018f, fillPaint)
+        drawDiamond(canvas, 0f, innerRect.bottom, cardW * 0.026f, cardW * 0.018f, fillPaint)
 
         val suitColor = when {
             spec.isHeroAce -> brightGold
@@ -863,23 +908,161 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         }
         val indexInk = withAlpha(suitColor, drawAlpha)
 
-        // Top-left index (rank + crisp mini vector suit)
-        drawCornerIndex(canvas, spec.rank, spec.suit, -cardW * 0.35f, -cardH * 0.335f, cardW, indexInk)
-        // Rotated bottom-right index
+        // Top-left & rotated bottom-right indices
+        drawCornerIndex(canvas, spec.rank, spec.suit, -cardW * 0.35f, -cardH * 0.33f, cardW, indexInk)
         canvas.save()
         canvas.rotate(180f)
-        drawCornerIndex(canvas, spec.rank, spec.suit, -cardW * 0.35f, -cardH * 0.335f, cardW, indexInk)
+        drawCornerIndex(canvas, spec.rank, spec.suit, -cardW * 0.35f, -cardH * 0.33f, cardW, indexInk)
         canvas.restore()
 
-        // Center artwork by card rank
         when {
             spec.isHeroAce -> drawHeroAceOfSpades(canvas, cardW, cardH, drawAlpha)
             spec.rank == "K" -> drawCourtCard(canvas, "K", spec, cardW, cardH, drawAlpha, indexInk)
             spec.rank == "Q" -> drawCourtCard(canvas, "Q", spec, cardW, cardH, drawAlpha, indexInk)
             spec.rank == "J" -> drawCourtCard(canvas, "J", spec, cardW, cardH, drawAlpha, indexInk)
-            spec.rank == "A" -> drawRegularAce(canvas, spec, cardW, drawAlpha, indexInk)
-            else -> drawPipCard(canvas, spec.rank, spec.suit, cardW, cardH, indexInk)
+            spec.rank == "A" -> drawRegularAce(canvas, spec, cardW, cardH, drawAlpha, indexInk)
+            else -> drawPipCard(canvas, spec, cardW, cardH, drawAlpha, indexInk)
         }
+    }
+
+    // ============================== CUSTOM APP-LOGO JOKER CARD ==============================
+    private fun drawJokerCard(
+        canvas: Canvas,
+        spec: CardSpec,
+        cardW: Float,
+        cardH: Float,
+        cornerR: Float,
+        drawAlpha: Int
+    ) {
+        val darkStyle = spec.jokerDarkStyle
+        cardFillPaint.shader = LinearGradient(
+            cardRect.left, cardRect.top, cardRect.right, cardRect.bottom,
+            withAlpha(if (darkStyle) Color.parseColor("#180E32") else Color.parseColor("#FFFDF7"), drawAlpha),
+            withAlpha(if (darkStyle) Color.parseColor("#071525") else Color.parseColor("#EDE9FE"), drawAlpha),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(cardRect, cornerR, cornerR, cardFillPaint)
+        cardFillPaint.shader = null
+
+        // Signature Joker gradient border (violet -> cyan -> magenta)
+        cardBorderPaint.strokeWidth = cardW * 0.036f
+        cardBorderPaint.shader = LinearGradient(
+            cardRect.left, cardRect.top, cardRect.right, cardRect.bottom,
+            intArrayOf(
+                withAlpha(magentaGlow, drawAlpha),
+                withAlpha(violetGlow, drawAlpha),
+                withAlpha(cyanGlow, drawAlpha)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(cardRect, cornerR, cornerR, cardBorderPaint)
+        cardBorderPaint.shader = null
+
+        innerRect.set(cardRect.left + cardW * 0.08f, cardRect.top + cardW * 0.075f, cardRect.right - cardW * 0.08f, cardRect.bottom - cardW * 0.075f)
+        thinStrokePaint.strokeWidth = cardW * 0.013f
+        thinStrokePaint.color = withAlpha(if (darkStyle) brightGold else violetGlow, (drawAlpha * 0.85f).toInt())
+        canvas.drawRoundRect(innerRect, cornerR * 0.62f, cornerR * 0.62f, thinStrokePaint)
+        drawCornerFlourishes(canvas, innerRect, cardW * 0.052f, withAlpha(if (darkStyle) cyanGlow else magentaGlow, drawAlpha))
+
+        // Radial neon circuit rays behind the logo medallion
+        thinStrokePaint.strokeWidth = cardW * 0.008f
+        for (i in 0 until 12) {
+            val a = i * (PI / 6.0) + clockSec * 0.22f
+            val r0 = cardW * 0.20f
+            val r1 = if (i % 2 == 0) cardW * 0.39f else cardW * 0.30f
+            thinStrokePaint.color = withAlpha(if (i % 2 == 0) cyanGlow else magentaGlow, (drawAlpha * 0.36f).toInt())
+            canvas.drawLine(cos(a).toFloat() * r0, sin(a).toFloat() * r0, cos(a).toFloat() * r1, sin(a).toFloat() * r1, thinStrokePaint)
+        }
+
+        // Top & bottom JOKER vertical indices
+        val cornerInk = withAlpha(if (darkStyle) brightGold else Color.parseColor("#6D28D9"), drawAlpha)
+        indexPaint.color = cornerInk
+        indexPaint.textSize = cardW * 0.095f
+        canvas.drawText("★", -cardW * 0.34f, -cardH * 0.335f, indexPaint)
+        canvas.drawText("★", cardW * 0.34f, cardH * 0.375f, indexPaint)
+
+        // Small decorative jester crown above the logo medallion
+        drawJesterCrown(canvas, 0f, -cardH * 0.225f, cardW * 0.38f, drawAlpha, darkStyle)
+
+        // Center circular gilded medallion displaying the ACTUAL Joker app icon logo
+        val medR = cardW * 0.295f
+        val medCy = cardH * 0.005f
+
+        fillPaint.color = withAlpha(if (darkStyle) Color.parseColor("#0B1120") else Color.WHITE, drawAlpha)
+        canvas.drawCircle(0f, medCy, medR, fillPaint)
+
+        val logo = jokerLogoBitmap
+        if (logo != null && !logo.isRecycled) {
+            canvas.save()
+            clipPath.reset()
+            clipPath.addCircle(0f, medCy, medR * 0.94f, Path.Direction.CW)
+            canvas.clipPath(clipPath)
+            val pad = medR * 1.18f
+            logoDestRect.set(-pad, medCy - pad, pad, medCy + pad)
+            bitmapPaint.alpha = drawAlpha
+            canvas.drawBitmap(logo, null, logoDestRect, bitmapPaint)
+            canvas.restore()
+        } else {
+            // Fallback stylized diamond emblem if drawable decoding fails
+            fillPaint.color = withAlpha(violetGlow, drawAlpha)
+            drawStarburst(canvas, 0f, medCy, medR * 0.72f, medR * 0.32f, 6, withAlpha(magentaGlow, drawAlpha))
+        }
+
+        // Dual ring border around the medallion
+        thinStrokePaint.strokeWidth = cardW * 0.022f
+        thinStrokePaint.color = withAlpha(if (darkStyle) brightGold else violetGlow, drawAlpha)
+        canvas.drawCircle(0f, medCy, medR, thinStrokePaint)
+        thinStrokePaint.strokeWidth = cardW * 0.010f
+        thinStrokePaint.color = withAlpha(cyanGlow, (drawAlpha * 0.9f).toInt())
+        canvas.drawCircle(0f, medCy, medR + cardW * 0.028f, thinStrokePaint)
+
+        // Side etched rune marks
+        val runeCol = withAlpha(if (darkStyle) brightGold else Color.parseColor("#7C3AED"), (drawAlpha * 0.78f).toInt())
+        drawRuneGlyph(canvas, -cardW * 0.34f, medCy, cardW * 0.08f, spec.id + 2, runeCol)
+        drawRuneGlyph(canvas, cardW * 0.34f, medCy, cardW * 0.08f, spec.id + 5, runeCol)
+
+        // Top & bottom JOKER ribbon banners
+        indexPaint.textSize = cardW * 0.125f
+        indexPaint.color = withAlpha(if (darkStyle) brightGold else Color.parseColor("#4C1D95"), drawAlpha)
+        canvas.drawText("JOKER", 0f, cardH * 0.315f, indexPaint)
+
+        indexPaint.textSize = cardW * 0.072f
+        indexPaint.color = withAlpha(if (darkStyle) cyanGlow else magentaGlow, drawAlpha)
+        canvas.drawText("WILD CARD", 0f, cardH * 0.388f, indexPaint)
+    }
+
+    private fun drawJesterCrown(canvas: Canvas, cx: Float, cy: Float, w: Float, drawAlpha: Int, darkStyle: Boolean) {
+        val h = w * 0.42f
+        // Left horn (magenta/crimson)
+        workPath.reset()
+        workPath.moveTo(cx - w * 0.12f, cy + h * 0.42f)
+        workPath.quadTo(cx - w * 0.32f, cy - h * 0.48f, cx - w * 0.50f, cy - h * 0.18f)
+        workPath.quadTo(cx - w * 0.28f, cy - h * 0.02f, cx - w * 0.08f, cy + h * 0.42f)
+        workPath.close()
+        fillPaint.color = withAlpha(magentaGlow, drawAlpha)
+        canvas.drawPath(workPath, fillPaint)
+        // Right horn (cyan/violet)
+        workPath.reset()
+        workPath.moveTo(cx + w * 0.12f, cy + h * 0.42f)
+        workPath.quadTo(cx + w * 0.32f, cy - h * 0.48f, cx + w * 0.50f, cy - h * 0.18f)
+        workPath.quadTo(cx + w * 0.28f, cy - h * 0.02f, cx + w * 0.08f, cy + h * 0.42f)
+        workPath.close()
+        fillPaint.color = withAlpha(cyanGlow, drawAlpha)
+        canvas.drawPath(workPath, fillPaint)
+        // Center peak (gold)
+        workPath.reset()
+        workPath.moveTo(cx - w * 0.14f, cy + h * 0.42f)
+        workPath.lineTo(cx, cy - h * 0.55f)
+        workPath.lineTo(cx + w * 0.14f, cy + h * 0.42f)
+        workPath.close()
+        fillPaint.color = withAlpha(if (darkStyle) brightGold else violetGlow, drawAlpha)
+        canvas.drawPath(workPath, fillPaint)
+        // 3 shining jester bells
+        fillPaint.color = withAlpha(brightGold, drawAlpha)
+        canvas.drawCircle(cx - w * 0.50f, cy - h * 0.18f, w * 0.055f, fillPaint)
+        canvas.drawCircle(cx + w * 0.50f, cy - h * 0.18f, w * 0.055f, fillPaint)
+        canvas.drawCircle(cx, cy - h * 0.55f, w * 0.062f, fillPaint)
     }
 
     private fun drawCornerIndex(
@@ -897,33 +1080,24 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         drawSuitPip(canvas, suit, cx, baselineY + cardW * 0.105f, cardW * 0.058f, color)
     }
 
-    // Hero Ace of Spades: radiant crest, rune ticks, crown, gold-filigreed giant spade
     private fun drawHeroAceOfSpades(canvas: Canvas, cardW: Float, cardH: Float, drawAlpha: Int) {
-        // Subtle radial rays
         thinStrokePaint.strokeWidth = cardW * 0.008f
-        thinStrokePaint.color = withAlpha(cyanGlow, (drawAlpha * 0.36f).toInt())
+        thinStrokePaint.color = withAlpha(cyanGlow, (drawAlpha * 0.40f).toInt())
         for (i in 0 until 16) {
             val a = i * (PI / 8.0) + clockSec * 0.25f
             val r0 = cardW * 0.14f
-            val r1 = if (i % 2 == 0) cardW * 0.38f else cardW * 0.28f
-            canvas.drawLine(
-                cos(a).toFloat() * r0,
-                sin(a).toFloat() * r0,
-                cos(a).toFloat() * r1,
-                sin(a).toFloat() * r1,
-                thinStrokePaint
-            )
+            val r1 = if (i % 2 == 0) cardW * 0.39f else cardW * 0.29f
+            canvas.drawLine(cos(a).toFloat() * r0, sin(a).toFloat() * r0, cos(a).toFloat() * r1, sin(a).toFloat() * r1, thinStrokePaint)
         }
 
-        // Etched gold rune border dots along sides
-        val runeCol = withAlpha(brightGold, (drawAlpha * 0.72f).toInt())
+        val runeCol = withAlpha(brightGold, (drawAlpha * 0.78f).toInt())
         drawRuneGlyph(canvas, 0f, -cardH * 0.34f, cardW * 0.085f, 0, runeCol)
         drawRuneGlyph(canvas, 0f, cardH * 0.34f, cardW * 0.085f, 4, runeCol)
+        drawRuneGlyph(canvas, -cardW * 0.33f, 0f, cardW * 0.068f, 1, runeCol)
+        drawRuneGlyph(canvas, cardW * 0.33f, 0f, cardW * 0.068f, 6, runeCol)
 
-        // Small royal gold crown crest above the spade
-        drawMiniCrown(canvas, 0f, -cardH * 0.195f, cardW * 0.19f, withAlpha(brightGold, drawAlpha))
+        drawMiniCrown(canvas, 0f, -cardH * 0.195f, cardW * 0.21f, withAlpha(brightGold, drawAlpha))
 
-        // Oversized hero Spade with gold-to-cyan rim and dark onyx interior filigree
         val spadeSize = cardW * 0.275f
         buildSuitPath(pipPath, Suit.SPADE, 0f, cardH * 0.02f, spadeSize)
         fillPaint.shader = LinearGradient(
@@ -935,36 +1109,40 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         canvas.drawPath(pipPath, fillPaint)
         fillPaint.shader = null
 
-        // Inner obsidian spade core for striking layered relief
         buildSuitPath(workPath, Suit.SPADE, 0f, cardH * 0.015f, spadeSize * 0.76f)
         fillPaint.color = withAlpha(Color.parseColor("#0F172A"), drawAlpha)
         canvas.drawPath(workPath, fillPaint)
 
-        // Crisp cyan/gold filigree rune & diamond inside the spade
         thinStrokePaint.strokeWidth = cardW * 0.013f
-        thinStrokePaint.color = withAlpha(cyanGlow, (drawAlpha * 0.85f).toInt())
+        thinStrokePaint.color = withAlpha(cyanGlow, (drawAlpha * 0.9f).toInt())
         drawDiamond(canvas, 0f, -cardH * 0.005f, spadeSize * 0.36f, spadeSize * 0.42f, thinStrokePaint)
         thinStrokePaint.strokeWidth = cardW * 0.010f
         thinStrokePaint.color = withAlpha(brightGold, drawAlpha)
         canvas.drawPath(pipPath, thinStrokePaint)
         fillPaint.color = withAlpha(brightGold, drawAlpha)
-        canvas.drawCircle(0f, -cardH * 0.005f, cardW * 0.028f, fillPaint)
+        canvas.drawCircle(0f, -cardH * 0.005f, cardW * 0.03f, fillPaint)
 
-        // Ornate engraved "ACE" banner below spade
         indexPaint.textSize = cardW * 0.095f
-        indexPaint.color = withAlpha(brightGold, (drawAlpha * 0.92f).toInt())
+        indexPaint.color = withAlpha(brightGold, (drawAlpha * 0.94f).toInt())
         canvas.drawText("★ ACE ★", 0f, cardH * 0.265f, indexPaint)
     }
 
-    private fun drawRegularAce(canvas: Canvas, spec: CardSpec, cardW: Float, drawAlpha: Int, suitInk: Int) {
+    private fun drawRegularAce(canvas: Canvas, spec: CardSpec, cardW: Float, cardH: Float, drawAlpha: Int, suitInk: Int) {
+        // Ornate double wreath ring + compass ticks + carved suit banner
         thinStrokePaint.strokeWidth = cardW * 0.012f
-        thinStrokePaint.color = withAlpha(goldColor, (drawAlpha * 0.7f).toInt())
-        canvas.drawCircle(0f, 0f, cardW * 0.26f, thinStrokePaint)
-        drawRuneRing(canvas, cardW * 0.31f, 6, cardW * 0.052f, spec.id, withAlpha(spec.primaryColor, (drawAlpha * 0.55f).toInt()))
-        drawSuitPip(canvas, spec.suit, 0f, 0f, cardW * 0.20f, suitInk)
+        thinStrokePaint.color = withAlpha(goldColor, (drawAlpha * 0.78f).toInt())
+        canvas.drawCircle(0f, 0f, cardW * 0.27f, thinStrokePaint)
+        thinStrokePaint.strokeWidth = cardW * 0.008f
+        thinStrokePaint.color = withAlpha(spec.primaryColor, (drawAlpha * 0.38f).toInt())
+        canvas.drawCircle(0f, 0f, cardW * 0.31f, thinStrokePaint)
+        drawRuneRing(canvas, cardW * 0.33f, 6, cardW * 0.05f, spec.id, withAlpha(spec.primaryColor, (drawAlpha * 0.56f).toInt()))
+        drawMiniCrown(canvas, 0f, -cardH * 0.21f, cardW * 0.14f, withAlpha(goldColor, (drawAlpha * 0.85f).toInt()))
+        drawSuitPip(canvas, spec.suit, 0f, 0f, cardW * 0.19f, suitInk)
+        indexPaint.textSize = cardW * 0.072f
+        indexPaint.color = withAlpha(if (spec.suit.isRed) deepCrimson else spec.primaryColor, (drawAlpha * 0.82f).toInt())
+        canvas.drawText(spec.suit.label, 0f, cardH * 0.275f, indexPaint)
     }
 
-    // Illustrated royal court faces (King, Queen, Jack) inside an ornate heraldic frame
     private fun drawCourtCard(
         canvas: Canvas,
         rank: String,
@@ -975,31 +1153,31 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         suitInk: Int
     ) {
         val frameW = cardW * 0.58f
-        val frameH = cardH * 0.62f
+        val frameH = cardH * 0.63f
         innerRect2.set(-frameW * 0.5f, -frameH * 0.5f, frameW * 0.5f, frameH * 0.5f)
 
-        // Royal tapestry backing inside court frame
         cardFillPaint.shader = LinearGradient(
             0f, innerRect2.top, 0f, innerRect2.bottom,
-            withAlpha(spec.primaryColor, (drawAlpha * 0.20f).toInt()),
-            withAlpha(spec.accentGold, (drawAlpha * 0.16f).toInt()),
+            withAlpha(spec.primaryColor, (drawAlpha * 0.24f).toInt()),
+            withAlpha(spec.accentGold, (drawAlpha * 0.20f).toInt()),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(innerRect2, cardW * 0.04f, cardW * 0.04f, cardFillPaint)
         cardFillPaint.shader = null
 
-        thinStrokePaint.strokeWidth = cardW * 0.014f
-        thinStrokePaint.color = withAlpha(goldColor, (drawAlpha * 0.85f).toInt())
-        canvas.drawRoundRect(innerRect2, cardW * 0.04f, cardW * 0.04f, thinStrokePaint)
-
-        // Diagonal heraldic divider line
-        thinStrokePaint.strokeWidth = cardW * 0.008f
-        thinStrokePaint.color = withAlpha(spec.primaryColor, (drawAlpha * 0.32f).toInt())
-        canvas.drawLine(innerRect2.left, cardH * 0.06f, innerRect2.right, -cardH * 0.06f, thinStrokePaint)
-
-        // Draw symmetric upper + subtle mirrored lower bust portrait
+        // Embossed diamond tapestry pattern behind court portrait
         canvas.save()
-        canvas.clipRect(innerRect2)
+        clipPath.reset()
+        clipPath.addRoundRect(innerRect2, cardW * 0.04f, cardW * 0.04f, Path.Direction.CW)
+        canvas.clipPath(clipPath)
+        thinStrokePaint.strokeWidth = cardW * 0.006f
+        thinStrokePaint.color = withAlpha(goldColor, (drawAlpha * 0.26f).toInt())
+        var tx = innerRect2.left - frameH
+        while (tx < innerRect2.right + frameH) {
+            canvas.drawLine(tx, innerRect2.top, tx + frameH * 0.65f, innerRect2.bottom, thinStrokePaint)
+            canvas.drawLine(tx + frameH * 0.65f, innerRect2.top, tx, innerRect2.bottom, thinStrokePaint)
+            tx += cardW * 0.14f
+        }
         drawCourtPortrait(canvas, rank, spec, cardW, cardH, drawAlpha, suitInk)
         canvas.save()
         canvas.rotate(180f)
@@ -1008,6 +1186,18 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         drawCourtPortrait(canvas, rank, spec, cardW, cardH, (drawAlpha * 0.88f).toInt(), suitInk)
         canvas.restore()
         canvas.restore()
+
+        // Double gilded frame + 4 corner jewel dots
+        thinStrokePaint.strokeWidth = cardW * 0.015f
+        thinStrokePaint.color = withAlpha(goldColor, (drawAlpha * 0.9f).toInt())
+        canvas.drawRoundRect(innerRect2, cardW * 0.04f, cardW * 0.04f, thinStrokePaint)
+        val gemCol = withAlpha(if (spec.suit.isRed) crimsonColor else emeraldGem, drawAlpha)
+        val gr = cardW * 0.021f
+        fillPaint.color = gemCol
+        canvas.drawCircle(innerRect2.left, innerRect2.top, gr, fillPaint)
+        canvas.drawCircle(innerRect2.right, innerRect2.top, gr, fillPaint)
+        canvas.drawCircle(innerRect2.left, innerRect2.bottom, gr, fillPaint)
+        canvas.drawCircle(innerRect2.right, innerRect2.bottom, gr, fillPaint)
     }
 
     private fun drawCourtPortrait(
@@ -1028,7 +1218,6 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         val headY = -cardH * 0.14f
         val headR = cardW * 0.11f
 
-        // Royal cloak / shoulders
         workPath.reset()
         workPath.moveTo(-cardW * 0.25f, 0f)
         workPath.quadTo(-cardW * 0.22f, -cardH * 0.09f, -cardW * 0.07f, -cardH * 0.085f)
@@ -1038,31 +1227,30 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         fillPaint.color = primary
         canvas.drawPath(workPath, fillPaint)
 
-        // Gold collar trim
+        // Beaded golden collar
         thinStrokePaint.strokeWidth = cardW * 0.018f
         thinStrokePaint.color = gold
         canvas.drawLine(-cardW * 0.12f, -cardH * 0.08f, 0f, -cardH * 0.025f, thinStrokePaint)
         canvas.drawLine(cardW * 0.12f, -cardH * 0.08f, 0f, -cardH * 0.025f, thinStrokePaint)
+        fillPaint.color = withAlpha(brightGold, drawAlpha)
+        canvas.drawCircle(-cardW * 0.08f, -cardH * 0.06f, cardW * 0.011f, fillPaint)
+        canvas.drawCircle(cardW * 0.08f, -cardH * 0.06f, cardW * 0.011f, fillPaint)
 
-        // Sash / diamond chest emblem
         fillPaint.color = suitInk
         drawDiamond(canvas, 0f, -cardH * 0.042f, cardW * 0.042f, cardH * 0.036f, fillPaint)
 
-        // Face oval
         fillPaint.color = skin
         canvas.drawCircle(0f, headY, headR, fillPaint)
         thinStrokePaint.strokeWidth = cardW * 0.008f
         thinStrokePaint.color = ink
         canvas.drawCircle(0f, headY, headR, thinStrokePaint)
 
-        // Eyes
         fillPaint.color = ink
         canvas.drawCircle(-headR * 0.36f, headY - headR * 0.08f, headR * 0.11f, fillPaint)
         canvas.drawCircle(headR * 0.36f, headY - headR * 0.08f, headR * 0.11f, fillPaint)
 
         when (rank) {
             "K" -> {
-                // Styled beard + mustache
                 workPath.reset()
                 workPath.moveTo(-headR * 0.85f, headY + headR * 0.22f)
                 workPath.quadTo(0f, headY + headR * 1.45f, headR * 0.85f, headY + headR * 0.22f)
@@ -1070,27 +1258,25 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 workPath.close()
                 fillPaint.color = hair
                 canvas.drawPath(workPath, fillPaint)
-                // Royal spiked crown with jewel dots
-                drawMiniCrown(canvas, 0f, headY - headR * 0.92f, cardW * 0.24f, gold)
+                drawMiniCrown(canvas, 0f, headY - headR * 0.92f, cardW * 0.25f, gold)
                 fillPaint.color = withAlpha(crimsonColor, drawAlpha)
-                canvas.drawCircle(0f, headY - headR * 0.88f, cardW * 0.017f, fillPaint)
-                // Golden scepter edge
+                canvas.drawCircle(0f, headY - headR * 0.88f, cardW * 0.018f, fillPaint)
+                fillPaint.color = withAlpha(cyanGlow, drawAlpha)
+                canvas.drawCircle(-cardW * 0.06f, headY - headR * 0.86f, cardW * 0.013f, fillPaint)
+                canvas.drawCircle(cardW * 0.06f, headY - headR * 0.86f, cardW * 0.013f, fillPaint)
                 thinStrokePaint.strokeWidth = cardW * 0.016f
                 thinStrokePaint.color = gold
                 canvas.drawLine(cardW * 0.20f, 0f, cardW * 0.23f, -cardH * 0.21f, thinStrokePaint)
                 fillPaint.color = withAlpha(cyanGlow, drawAlpha)
-                canvas.drawCircle(cardW * 0.23f, -cardH * 0.215f, cardW * 0.022f, fillPaint)
+                canvas.drawCircle(cardW * 0.23f, -cardH * 0.215f, cardW * 0.024f, fillPaint)
             }
             "Q" -> {
-                // Flowing royal hair curls framing the face
                 fillPaint.color = hair
                 canvas.drawCircle(-headR * 0.95f, headY + headR * 0.05f, headR * 0.42f, fillPaint)
                 canvas.drawCircle(headR * 0.95f, headY + headR * 0.05f, headR * 0.42f, fillPaint)
-                // Graceful rose lips
                 thinStrokePaint.strokeWidth = cardW * 0.010f
                 thinStrokePaint.color = withAlpha(crimsonColor, drawAlpha)
                 canvas.drawLine(-headR * 0.22f, headY + headR * 0.45f, headR * 0.22f, headY + headR * 0.45f, thinStrokePaint)
-                // Jeweled tiara arch
                 workPath.reset()
                 workPath.moveTo(-headR * 0.95f, headY - headR * 0.55f)
                 workPath.quadTo(0f, headY - headR * 1.95f, headR * 0.95f, headY - headR * 0.55f)
@@ -1098,15 +1284,13 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 fillPaint.color = gold
                 canvas.drawPath(workPath, fillPaint)
                 fillPaint.color = withAlpha(cyanGlow, drawAlpha)
-                canvas.drawCircle(0f, headY - headR * 1.1f, cardW * 0.022f, fillPaint)
-                // Delicate blossom on left
+                canvas.drawCircle(0f, headY - headR * 1.12f, cardW * 0.024f, fillPaint)
                 fillPaint.color = withAlpha(crimsonColor, drawAlpha)
                 canvas.drawCircle(-cardW * 0.20f, -cardH * 0.09f, cardW * 0.032f, fillPaint)
                 fillPaint.color = withAlpha(brightGold, drawAlpha)
                 canvas.drawCircle(-cardW * 0.20f, -cardH * 0.09f, cardW * 0.012f, fillPaint)
             }
             else -> {
-                // Jack: tilted plumed cap + feather + angled halberd blade
                 workPath.reset()
                 workPath.moveTo(-headR * 1.15f, headY - headR * 0.35f)
                 workPath.lineTo(-headR * 0.55f, headY - headR * 1.6f)
@@ -1114,7 +1298,6 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 workPath.close()
                 fillPaint.color = primary
                 canvas.drawPath(workPath, fillPaint)
-                // Feather plume
                 workPath.reset()
                 workPath.moveTo(-headR * 0.55f, headY - headR * 1.2f)
                 workPath.quadTo(-cardW * 0.24f, headY - headR * 2.0f, -cardW * 0.14f, headY - headR * 1.95f)
@@ -1122,22 +1305,30 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 workPath.close()
                 fillPaint.color = withAlpha(brightGold, drawAlpha)
                 canvas.drawPath(workPath, fillPaint)
-                // Halberd gleam
-                thinStrokePaint.strokeWidth = cardW * 0.014f
+                thinStrokePaint.strokeWidth = cardW * 0.015f
                 thinStrokePaint.color = withAlpha(Color.parseColor("#CBD5E1"), drawAlpha)
                 canvas.drawLine(cardW * 0.19f, 0f, cardW * 0.21f, -cardH * 0.23f, thinStrokePaint)
+                thinStrokePaint.strokeWidth = cardW * 0.012f
+                thinStrokePaint.color = gold
+                canvas.drawLine(cardW * 0.165f, -cardH * 0.14f, cardW * 0.235f, -cardH * 0.14f, thinStrokePaint)
             }
         }
     }
 
     private fun drawPipCard(
         canvas: Canvas,
-        rank: String,
-        suit: Suit,
+        spec: CardSpec,
         cardW: Float,
         cardH: Float,
+        drawAlpha: Int,
         color: Int
     ) {
+        // Subtle ornate watermark ring behind pip layouts
+        thinStrokePaint.strokeWidth = cardW * 0.008f
+        thinStrokePaint.color = withAlpha(goldColor, (drawAlpha * 0.24f).toInt())
+        canvas.drawCircle(0f, 0f, cardW * 0.22f, thinStrokePaint)
+        drawDiamond(canvas, 0f, 0f, cardW * 0.16f, cardH * 0.18f, thinStrokePaint)
+
         val pipSize = cardW * 0.088f
         val lx = -cardW * 0.18f
         val rx = cardW * 0.18f
@@ -1146,7 +1337,7 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         val my2 = cardH * 0.085f
         val by = cardH * 0.25f
 
-        val coords: List<Triple<Float, Float, Boolean>> = when (rank) {
+        val coords: List<Triple<Float, Float, Boolean>> = when (spec.rank) {
             "7" -> listOf(
                 Triple(lx, ty, false), Triple(rx, ty, false),
                 Triple(0f, -cardH * 0.12f, false),
@@ -1167,7 +1358,7 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 Triple(lx, my2, true), Triple(rx, my2, true),
                 Triple(lx, by, true), Triple(rx, by, true)
             )
-            else -> listOf( // 10
+            else -> listOf(
                 Triple(lx, ty, false), Triple(rx, ty, false),
                 Triple(0f, -cardH * 0.165f, false),
                 Triple(lx, my1, false), Triple(rx, my1, false),
@@ -1176,16 +1367,50 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
                 Triple(lx, by, true), Triple(rx, by, true)
             )
         }
+        val rimColor = withAlpha(goldColor, (drawAlpha * 0.52f).toInt())
         for ((px, py, flip) in coords) {
             canvas.save()
             canvas.translate(px, py)
             if (flip) canvas.rotate(180f)
-            drawSuitPip(canvas, suit, 0f, 0f, pipSize, color)
+            buildSuitPath(pipPath, spec.suit, 0f, 0f, pipSize)
+            fillPaint.color = color
+            canvas.drawPath(pipPath, fillPaint)
+            thinStrokePaint.strokeWidth = cardW * 0.008f
+            thinStrokePaint.color = rimColor
+            canvas.drawPath(pipPath, thinStrokePaint)
             canvas.restore()
         }
     }
 
-    // ============================== VECTOR SUITS, CROWN & RUNES ==============================
+    // ============================== VECTOR SUITS, FLOURISHES & RUNES ==============================
+    private fun drawCornerFlourishes(canvas: Canvas, rect: RectF, size: Float, color: Int) {
+        fillPaint.color = color
+        val r = size * 0.34f
+        val off = size * 0.85f
+        canvas.drawCircle(rect.left + off, rect.top + off, r, fillPaint)
+        canvas.drawCircle(rect.right - off, rect.top + off, r, fillPaint)
+        canvas.drawCircle(rect.left + off, rect.bottom - off, r, fillPaint)
+        canvas.drawCircle(rect.right - off, rect.bottom - off, r, fillPaint)
+    }
+
+    private fun drawFrameBeading(canvas: Canvas, outer: RectF, inner: RectF, dotR: Float, color: Int) {
+        fillPaint.color = color
+        val midXTop = (outer.top + inner.top) * 0.5f
+        val midXBot = (outer.bottom + inner.bottom) * 0.5f
+        val midLeft = (outer.left + inner.left) * 0.5f
+        val midRight = (outer.right + inner.right) * 0.5f
+        for (i in -2..2) {
+            val px = i * (outer.width() * 0.16f)
+            canvas.drawCircle(px, midXTop, dotR, fillPaint)
+            canvas.drawCircle(px, midXBot, dotR, fillPaint)
+        }
+        for (i in -3..3) {
+            val py = i * (outer.height() * 0.115f)
+            canvas.drawCircle(midLeft, py, dotR, fillPaint)
+            canvas.drawCircle(midRight, py, dotR, fillPaint)
+        }
+    }
+
     private fun drawSuitPip(canvas: Canvas, suit: Suit, cx: Float, cy: Float, r: Float, color: Int) {
         buildSuitPath(pipPath, suit, cx, cy, r)
         fillPaint.color = color
@@ -1304,48 +1529,47 @@ class DeckShuffleWallpaperView @JvmOverloads constructor(
         }
     }
 
-    /** Crisp hand-drawn geometric runes (Elder Futhark inspired) so zero missing-glyph boxes appear. */
     private fun drawRuneGlyph(canvas: Canvas, cx: Float, cy: Float, s: Float, variant: Int, color: Int) {
         val h = s * 0.52f
         val w = s * 0.34f
         thinStrokePaint.strokeWidth = (s * 0.14f).coerceAtLeast(1.1f)
         thinStrokePaint.color = color
         when (variant % 8) {
-            0 -> { // Fehu-inspired
+            0 -> {
                 canvas.drawLine(cx - w * 0.4f, cy - h, cx - w * 0.4f, cy + h, thinStrokePaint)
                 canvas.drawLine(cx - w * 0.4f, cy - h * 0.85f, cx + w, cy - h * 0.2f, thinStrokePaint)
                 canvas.drawLine(cx - w * 0.4f, cy - h * 0.15f, cx + w * 0.7f, cy + h * 0.35f, thinStrokePaint)
             }
-            1 -> { // Algiz-inspired
+            1 -> {
                 canvas.drawLine(cx, cy - h, cx, cy + h, thinStrokePaint)
                 canvas.drawLine(cx, cy - h * 0.1f, cx - w, cy - h * 0.85f, thinStrokePaint)
                 canvas.drawLine(cx, cy - h * 0.1f, cx + w, cy - h * 0.85f, thinStrokePaint)
             }
-            2 -> { // Tiwaz-inspired
+            2 -> {
                 canvas.drawLine(cx, cy - h, cx, cy + h, thinStrokePaint)
                 canvas.drawLine(cx - w, cy - h * 0.3f, cx, cy - h, thinStrokePaint)
                 canvas.drawLine(cx + w, cy - h * 0.3f, cx, cy - h, thinStrokePaint)
             }
-            3 -> { // Othala-inspired
+            3 -> {
                 drawDiamond(canvas, cx, cy - h * 0.25f, w * 0.8f, h * 0.65f, thinStrokePaint)
                 canvas.drawLine(cx, cy + h * 0.4f, cx - w * 0.8f, cy + h, thinStrokePaint)
                 canvas.drawLine(cx, cy + h * 0.4f, cx + w * 0.8f, cy + h, thinStrokePaint)
             }
-            4 -> { // Gebo-inspired
+            4 -> {
                 canvas.drawLine(cx - w, cy - h, cx + w, cy + h, thinStrokePaint)
                 canvas.drawLine(cx + w, cy - h, cx - w, cy + h, thinStrokePaint)
             }
-            5 -> { // Sowilo-inspired
+            5 -> {
                 canvas.drawLine(cx + w * 0.7f, cy - h, cx - w * 0.7f, cy - h * 0.05f, thinStrokePaint)
                 canvas.drawLine(cx - w * 0.7f, cy - h * 0.05f, cx + w * 0.7f, cy + h * 0.05f, thinStrokePaint)
                 canvas.drawLine(cx + w * 0.7f, cy + h * 0.05f, cx - w * 0.7f, cy + h, thinStrokePaint)
             }
-            6 -> { // Ansuz-inspired
+            6 -> {
                 canvas.drawLine(cx - w * 0.4f, cy - h, cx - w * 0.4f, cy + h, thinStrokePaint)
                 canvas.drawLine(cx - w * 0.4f, cy - h, cx + w, cy - h * 0.35f, thinStrokePaint)
                 canvas.drawLine(cx - w * 0.4f, cy - h * 0.25f, cx + w, cy + h * 0.4f, thinStrokePaint)
             }
-            else -> { // Ingwaz-inspired
+            else -> {
                 drawDiamond(canvas, cx, cy, w * 0.8f, h * 0.8f, thinStrokePaint)
             }
         }

@@ -11,6 +11,7 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
+import GovernanceDocs from './components/GovernanceDocs';
 
 interface ApkManifest {
   versionCode: number;
@@ -57,6 +58,7 @@ export default function App() {
   const [addonsUpdatedAt, setAddonsUpdatedAt] = useState('');
   const [loadError, setLoadError] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedSha, setCopiedSha] = useState(false);
 
   const hubUrl =
     typeof window !== 'undefined'
@@ -104,6 +106,17 @@ export default function App() {
       setTimeout(() => setCopiedUrl(false), 1800);
     } catch {
       setCopiedUrl(false);
+    }
+  }
+
+  async function handleCopySha() {
+    if (!manifest?.sha256) return;
+    try {
+      await navigator.clipboard.writeText(manifest.sha256);
+      setCopiedSha(true);
+      setTimeout(() => setCopiedSha(false), 1800);
+    } catch {
+      setCopiedSha(false);
     }
   }
 
@@ -185,6 +198,35 @@ export default function App() {
                 Release Notes
               </p>
               <p>{manifest.notes}</p>
+            </div>
+          )}
+
+          {manifest && (
+            <div className="mt-3 flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900/60">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                  APK Integrity (SHA-256)
+                </p>
+                <p className="truncate font-mono text-xs text-slate-700 dark:text-slate-300">
+                  {manifest.sha256
+                    ? manifest.sha256
+                    : 'Auto-populated by GitHub Actions on the next APK build'}
+                </p>
+              </div>
+              {manifest.sha256 && (
+                <button
+                  type="button"
+                  onClick={handleCopySha}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  {copiedSha ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedSha ? 'Copied' : 'Copy SHA-256'}
+                </button>
+              )}
             </div>
           )}
 
@@ -294,6 +336,8 @@ export default function App() {
             </div>
           )}
         </section>
+
+        <GovernanceDocs />
 
         <section className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#131a2d]">

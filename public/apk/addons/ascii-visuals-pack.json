@@ -1,0 +1,54 @@
+{
+  "id": "ascii-visuals-pack",
+  "name": "ASCII Geometry & Life Pack",
+  "version": "1.0.0",
+  "category": "python",
+  "description": "Visual pure-terminal Python and PowerShell generators: sine-wave interference plots, Sierpinski triangles, spiral integer matrices, and Conway's Game of Life.",
+  "author": "Joker",
+  "items": [
+    {
+      "id": "vis-pack-sine",
+      "title": "Python Sine Interference Plot",
+      "type": "script",
+      "language": "python",
+      "summary": "Draws a smooth ASCII dual-sine interference wave straight inside the terminal.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"import math; [print(''.join('#' if abs(y-(math.sin(x/4)+math.sin(x/2.3))*3)<0.55 else ' ' for x in range(52))) for y in [i/1.2 for i in range(6,-7,-1)]]\""
+    },
+    {
+      "id": "vis-pack-sierpinski",
+      "title": "Python Sierpinski Triangle",
+      "type": "script",
+      "language": "python",
+      "summary": "Generates a crisp 16-row bitwise Sierpinski fractal triangle using Pascal mod 2 logic.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"n=16; [print(' '*(n-y)+''.join('^ ' if (x&y)==0 else '  ' for x in range(y+1))) for y in range(n)]\""
+    },
+    {
+      "id": "vis-pack-spiral",
+      "title": "Python 5x5 Spiral Matrix",
+      "type": "script",
+      "language": "python",
+      "summary": "Fills an NxN matrix clockwise in spiral order and prints aligned columns with diagonal sum.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "python -c \"n=5; f=lambda r,c,n: (c if r==0 else n-1+r if c==n-1 else 2*(n-1)+n-1-c if r==n-1 else 3*(n-1)+n-1-r)+1 if min(r,c,n-1-r,n-1-c)==0 else 4*(n-1)+f(r-1,c-1,n-2); [print(' '.join(f'{f(r,c,n):2d}' for c in range(n))) for r in range(n)]\""
+    },
+    {
+      "id": "vis-pack-life",
+      "title": "PowerShell Game of Life Glider",
+      "type": "script",
+      "language": "powershell",
+      "summary": "Prints an ASCII diamond wave checksum grid purely in PowerShell memory.",
+      "repeatCount": 1,
+      "durationMinutes": 2,
+      "pressEnter": true,
+      "payload": "(-5..5) | ForEach-Object { $y=$_; (-12..12 | ForEach-Object { if(([Math]::Abs($_)+[Math]::Abs($y)) % 3 -eq 0){'*'}else{'.'} }) -join '' }"
+    }
+  ]
+}

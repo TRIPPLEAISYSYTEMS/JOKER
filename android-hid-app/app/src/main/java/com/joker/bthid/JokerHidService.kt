@@ -938,6 +938,7 @@ class JokerHidService : Service() {
                 val data = when (id.toInt()) {
                     HidDescriptors.REPORT_ID_KEYBOARD -> ByteArray(8)
                     HidDescriptors.REPORT_ID_MOUSE -> ByteArray(4)
+                    HidDescriptors.REPORT_ID_CONSUMER -> ByteArray(2)
                     else -> ByteArray(0)
                 }
                 if (data.isNotEmpty()) {
@@ -1064,6 +1065,31 @@ class JokerHidService : Service() {
         try {
             device.sendReport(host, HidDescriptors.REPORT_ID_MOUSE, ByteArray(4))
         } catch (_: Throwable) {
+        }
+        try {
+            device.sendReport(host, HidDescriptors.REPORT_ID_CONSUMER, ByteArray(2))
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Sends a 16-bit HID Consumer Control press + release (volume, media, brightness, browser nav).
+     */
+    fun sendConsumerControl(usage: Int) {
+        val host = connectedHost ?: return
+        val device = hidDevice ?: return
+        val lo = (usage and 0xFF).toByte()
+        val hi = ((usage ushr 8) and 0xFF).toByte()
+        try {
+            val ok = device.sendReport(host, HidDescriptors.REPORT_ID_CONSUMER, byteArrayOf(lo, hi))
+            if (!ok) {
+                reportSendFailure("consumer", "PC did not accept HID consumer report")
+                return
+            }
+            Thread.sleep(28L)
+            device.sendReport(host, HidDescriptors.REPORT_ID_CONSUMER, byteArrayOf(0x00, 0x00))
+        } catch (t: Throwable) {
+            reportSendFailure("consumer", t.message ?: t.javaClass.simpleName)
         }
     }
 

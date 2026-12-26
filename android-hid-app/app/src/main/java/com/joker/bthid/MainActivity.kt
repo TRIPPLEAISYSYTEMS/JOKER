@@ -251,6 +251,14 @@ class MainActivity : AppCompatActivity() {
     private var addonCatalogBusy: Boolean = false
     private var remoteAddons: List<GitHubPagesClient.AddonSummary> = emptyList()
     private var lastAddonStatusText: String = "Browse pure-terminal add-on packs hosted on GitHub Pages."
+    private var apkVerifyBusy: Boolean = false
+    private var lastApkVerifyText: String = ""
+    private var lastApkVerifyOk: Boolean? = null
+
+    // Optional HTTPS read-only PC status bridge state (never mocked)
+    private var pcStatusBusy: Boolean = false
+    private var lastPcStatus: PcStatusClient.Snapshot? = null
+    private var lastPcStatusNote: String = "Bluetooth HID is one-way. Tap Run Safe Readout on PC or add an optional HTTPS status bridge."
 
     private val prefs by lazy { getSharedPreferences("joker_bt_prefs", Context.MODE_PRIVATE) }
 
@@ -289,6 +297,14 @@ class MainActivity : AppCompatActivity() {
     ) { uri: Uri? ->
         if (uri != null) {
             loadUploadedFileOnPhone(uri)
+        }
+    }
+
+    private val apkVerifyLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            verifyDownloadedApk(uri)
         }
     }
 
@@ -3267,7 +3283,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(10))
         }
-        listOf("all" to "All", "excel" to "Excel", "powershell" to "PS", "cmd" to "CMD", "maintenance" to "System", "custom" to "Custom")
+        listOf("all" to "All", "excel" to "Excel", "powershell" to "PS", "cmd" to "CMD", "python" to "Python", "maintenance" to "System", "custom" to "Custom")
             .forEach { (key, label) ->
                 val active = scriptCategoryFilter == key
                 filterRow.addView(
@@ -3337,6 +3353,7 @@ class MainActivity : AppCompatActivity() {
         })
         val targetHintText = when (selected.language) {
             "cmd" -> "Target: Command Prompt (cmd.exe) · # comments skipped"
+            "python" -> "Target: Python 3 console (python3 / py) · exact zero-typo typing"
             "vba" -> "Target: Excel VBA Editor (Alt+F11)"
             else -> "Target: PowerShell (NOT cmd.exe) · exact zero-typo typing"
         }
@@ -3344,7 +3361,11 @@ class MainActivity : AppCompatActivity() {
             text = targetHintText
             textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(if (selected.language == "cmd") p.ok else p.warn)
+            setTextColor(when (selected.language) {
+                "cmd" -> p.ok
+                "python" -> p.secondary
+                else -> p.warn
+            })
             setPadding(0, dp(2), 0, dp(4))
         })
 
@@ -3733,6 +3754,272 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
         )
         parent.addView(kbCard, cardMargin())
+
+        // --- Media Playback, Volume & Browser Tab Controls (Pure Bluetooth HID) ---
+        val mediaCard = makeCard(p)
+        mediaCard.addView(TextView(this).apply {
+            text = "Media, Volume & Browser Tabs"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+        mediaCard.addView(TextView(this).apply {
+            text = "Works directly over Bluetooth HID Consumer Control & shortcuts. If buttons don't respond on Windows after updating, Forget & re-pair once."
+            textSize = 11f
+            setTextColor(p.muted)
+            setPadding(0, dp(2), 0, dp(8))
+        })
+
+        fun addControlRow(items: List<Pair<String, () -> Unit>>, topGapDp: Int = 6, accentIdx: Int = -1) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            items.forEachIndexed { idx, (label, act) ->
+                val isAcc = idx == accentIdx
+                row.addView(
+                    makeBtn(
+                        label,
+                        if (isAcc) p.accent else p.surface,
+                        if (isAcc) Color.WHITE else p.text,
+                        if (isAcc) p.accent else p.border,
+                        16f
+                    ) { act() },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx < items.size - 1) marginEnd = dp(6)
+                    }
+                )
+            }
+            mediaCard.addView(
+                row,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(topGapDp)
+                }
+            )
+        }
+
+        // Volume controls (HID Consumer Control)
+        addControlRow(
+            listOf(
+                "Vol -" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_VOL_DOWN) } },
+                "Mute" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_MUTE) } },
+                "Vol +" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_VOL_UP) } }
+            ),
+            topGapDp = 0,
+            accentIdx = 1
+        )
+        // Media transport (HID Consumer Control)
+        addControlRow(
+            listOf(
+                "Prev" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_PREV_TRACK) } },
+                "Play/Pause" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_PLAY_PAUSE) } },
+                "Next" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_NEXT_TRACK) } },
+                "Stop" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_STOP) } }
+            ),
+            accentIdx = 1
+        )
+        // Seek & display brightness
+        addControlRow(
+            listOf(
+                "Rew" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_REWIND) } },
+                "Fwd" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_FAST_FORWARD) } },
+                "Bright -" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_BRIGHT_DOWN) } },
+                "Bright +" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_BRIGHT_UP) } }
+            )
+        )
+        // Browser tab switching
+        val ctrlShift = (HidDescriptors.MOD_LEFT_CTRL.toInt() or HidDescriptors.MOD_LEFT_SHIFT.toInt()).toByte()
+        addControlRow(
+            listOf(
+                "Prev Tab" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_TAB, ctrlShift) } },
+                "Next Tab" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_TAB, HidDescriptors.MOD_LEFT_CTRL) } },
+                "New Tab" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_T, HidDescriptors.MOD_LEFT_CTRL) } },
+                "Close Tab" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_W, HidDescriptors.MOD_LEFT_CTRL) } }
+            )
+        )
+        // Browser navigation
+        addControlRow(
+            listOf(
+                "Reopen" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_T, ctrlShift) } },
+                "Back" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_AC_BACK) } },
+                "Fwd Page" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_AC_FORWARD) } },
+                "Refresh" to { scope.launch(Dispatchers.IO) { hidService?.sendConsumerControl(HidDescriptors.CC_AC_REFRESH) } }
+            )
+        )
+        // Browser video & tab jump controls (YouTube / HTML5 players)
+        addControlRow(
+            listOf(
+                "-10s (J)" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_J) } },
+                "Play (K)" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_K) } },
+                "+10s (L)" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_L) } },
+                "Mute (M)" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_M) } }
+            )
+        )
+        addControlRow(
+            listOf(
+                "Tab 1" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_1, HidDescriptors.MOD_LEFT_CTRL) } },
+                "Tab 2" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_2, HidDescriptors.MOD_LEFT_CTRL) } },
+                "Address" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_L, HidDescriptors.MOD_LEFT_CTRL) } },
+                "Full (F)" to { scope.launch(Dispatchers.IO) { hidService?.sendKey(HidDescriptors.KEY_F) } }
+            )
+        )
+        parent.addView(mediaCard, cardMargin())
+
+        // --- PC Status Readout (Battery · RAM · Network · Active Media / Tab) ---
+        val statusCard = makeCard(p)
+        statusCard.addView(TextView(this).apply {
+            text = "PC Status (Battery · RAM · Network · Media)"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(p.text)
+        })
+        statusCard.addView(TextView(this).apply {
+            text = lastPcStatusNote
+            textSize = 11f
+            setTextColor(p.muted)
+            setPadding(0, dp(2), 0, dp(8))
+        })
+
+        val snap = lastPcStatus
+        val metricBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(p.surface, p.border, 16f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        fun addMetricLine(label: String, value: String, valueColor: Int = p.text) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(p.muted)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(TextView(this).apply {
+                text = value
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(valueColor)
+                gravity = Gravity.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
+            metricBox.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(2)
+            })
+        }
+        val batText = when {
+            snap == null || !snap.ok || snap.batteryPct == null -> "—"
+            snap.charging == true -> "${snap.batteryPct}% (Charging)"
+            else -> "${snap.batteryPct}%"
+        }
+        val ramText = when {
+            snap == null || !snap.ok -> "—"
+            snap.ramUsedGb != null && snap.ramTotalGb != null && snap.ramUsedPct != null ->
+                "${"%.1f".format(snap.ramUsedGb)}/${"%.1f".format(snap.ramTotalGb)} GB (${snap.ramUsedPct}%)"
+            snap.ramUsedPct != null -> "${snap.ramUsedPct}%"
+            else -> "—"
+        }
+        val netText = when {
+            snap == null || !snap.ok || snap.networkUp == null -> "—"
+            snap.networkUp && snap.networkType.isNotBlank() -> "Online (${snap.networkType})"
+            snap.networkUp -> "Online"
+            else -> "Offline"
+        }
+        val volText = when {
+            snap == null || !snap.ok || snap.volumePct == null -> "—"
+            snap.muted == true -> "${snap.volumePct}% (Muted)"
+            else -> "${snap.volumePct}%"
+        }
+        val mediaText = if (snap != null && snap.ok && snap.mediaTitle.isNotBlank()) {
+            if (snap.mediaApp.isNotBlank()) "${snap.mediaTitle} · ${snap.mediaApp}" else snap.mediaTitle
+        } else "—"
+        val tabText = if (snap != null && snap.ok && snap.activeTab.isNotBlank()) snap.activeTab else "—"
+
+        addMetricLine("Battery", batText)
+        addMetricLine("RAM / Memory", ramText)
+        addMetricLine("Network", netText)
+        addMetricLine("Volume", volText)
+        addMetricLine("Playing Media", mediaText)
+        addMetricLine("Active Tab", tabText)
+        statusCard.addView(metricBox)
+
+        statusCard.addView(
+            makeBtn("Run Safe Status Readout on PC", p.surface, p.text, p.border, 16f) {
+                val check = ScriptGuardrails.validate(PcStatusClient.SAFE_LOCAL_STATUS_CMD)
+                if (!check.allowed) {
+                    Toast.makeText(this, check.reason, Toast.LENGTH_LONG).show()
+                    return@makeBtn
+                }
+                scope.launch(Dispatchers.IO) {
+                    hidService?.typeTextHuman(PcStatusClient.SAFE_LOCAL_STATUS_CMD, typingWpm, simulateTypos = false, exactMode = true)
+                    delay(80L)
+                    hidService?.sendKeySuspend(HidDescriptors.KEY_ENTER)
+                }
+                Toast.makeText(this, "Sent anonymous RAM/Battery/Link printout to active PowerShell window.", Toast.LENGTH_SHORT).show()
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        )
+
+        val statusUrlInput = EditText(this).apply {
+            setText(PcStatusClient.loadUrl(this@MainActivity))
+            hint = "Optional https:// PC status bridge URL"
+            setTextColor(p.text)
+            setHintTextColor(p.muted)
+            textSize = 11.5f
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            background = rounded(p.surface, p.border, 14f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        statusCard.addView(statusUrlInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val statusBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        statusBtnRow.addView(
+            makeBtn("Save URL", p.surface, p.text, p.border, 16f) {
+                val saved = PcStatusClient.saveUrl(this, statusUrlInput.text.toString())
+                if (saved.isSuccess) {
+                    lastPcStatusNote = if (saved.getOrThrow().isBlank()) {
+                        "Status bridge cleared. Pure Bluetooth HID mode active."
+                    } else {
+                        "HTTPS status bridge saved. Tap Refresh Status to fetch live PC metrics."
+                    }
+                    renderActiveTab()
+                } else {
+                    Toast.makeText(this, saved.exceptionOrNull()?.message ?: "Invalid HTTPS URL", Toast.LENGTH_LONG).show()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        statusBtnRow.addView(
+            makeBtn(if (pcStatusBusy) "Reading..." else "Refresh Status", p.accent, Color.WHITE, Color.TRANSPARENT, 16f) {
+                if (pcStatusBusy) return@makeBtn
+                val saved = PcStatusClient.saveUrl(this, statusUrlInput.text.toString())
+                if (saved.isFailure) {
+                    lastPcStatusNote = saved.exceptionOrNull()?.message ?: "Invalid HTTPS status URL."
+                    renderActiveTab()
+                    return@makeBtn
+                }
+                val url = saved.getOrThrow()
+                if (url.isBlank()) {
+                    lastPcStatus = null
+                    lastPcStatusNote = "Enter an optional HTTPS status endpoint, or use Run Safe Status Readout on PC."
+                    renderActiveTab()
+                    return@makeBtn
+                }
+                pcStatusBusy = true
+                lastPcStatusNote = "Fetching read-only PC status over HTTPS..."
+                renderActiveTab()
+                scope.launch {
+                    val result = PcStatusClient.fetchStatus(url)
+                    pcStatusBusy = false
+                    lastPcStatus = result
+                    lastPcStatusNote = if (result.ok) {
+                        "Live PC status updated."
+                    } else {
+                        "Status bridge unavailable: ${result.error}"
+                    }
+                    if (!isFinishing && !isDestroyed) renderActiveTab()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
+        )
+        statusCard.addView(statusBtnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        parent.addView(statusCard, cardMargin())
     }
 
     // ============================== 5. SETTINGS (THEME + WORKFLOWS + GENERAL + BT) ==============================
@@ -4464,7 +4751,11 @@ class MainActivity : AppCompatActivity() {
                 if (updRes != null && updRes.ok) {
                     if (updRes.publishedAt.isNotBlank()) append("\nPublished: ${updRes.publishedAt}")
                     if (updRes.notes.isNotBlank()) append("\nNotes: ${updRes.notes}")
-                    if (updRes.sha256.isNotBlank()) append("\nSHA-256: ${updRes.sha256.take(24)}...")
+                    if (updRes.sha256.isNotBlank()) {
+                        append("\nSHA-256: ${updRes.sha256.take(16)}...${updRes.sha256.takeLast(12)}")
+                    } else {
+                        append("\nSHA-256: Not published yet (run GitHub Actions APK build)")
+                    }
                 }
             }
             textSize = 11f
@@ -4491,6 +4782,40 @@ class MainActivity : AppCompatActivity() {
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
             )
+        }
+
+        pagesCard.addView(
+            makeBtn(
+                if (apkVerifyBusy) "Computing SHA-256..." else "Verify Downloaded APK (SHA-256)",
+                p.surface,
+                p.text,
+                p.border,
+                16f
+            ) {
+                if (apkVerifyBusy) return@makeBtn
+                try {
+                    apkVerifyLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                } catch (_: Throwable) {
+                    Toast.makeText(this, "Could not open file picker for APK verification.", Toast.LENGTH_LONG).show()
+                }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+        )
+
+        if (lastApkVerifyText.isNotBlank()) {
+            pagesCard.addView(TextView(this).apply {
+                text = lastApkVerifyText
+                textSize = 11f
+                setTextColor(
+                    when (lastApkVerifyOk) {
+                        true -> p.ok
+                        false -> p.warn
+                        null -> p.muted
+                    }
+                )
+                background = rounded(p.surface, p.border, 12f)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
         }
 
         val addonHeader = LinearLayout(this).apply {
@@ -5240,6 +5565,36 @@ class MainActivity : AppCompatActivity() {
             row.addView(tCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(badge)
             listBox.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        }
+    }
+
+    private fun verifyDownloadedApk(uri: Uri) {
+        if (apkVerifyBusy) return
+        apkVerifyBusy = true
+        lastApkVerifyOk = null
+        lastApkVerifyText = "Computing SHA-256 checksum of selected APK..."
+        renderActiveTab()
+        scope.launch {
+            val res = GitHubPagesClient.computeSha256(this@MainActivity, uri)
+            apkVerifyBusy = false
+            if (res.isFailure) {
+                lastApkVerifyOk = false
+                lastApkVerifyText = "Could not hash APK: ${res.exceptionOrNull()?.message ?: "read error"}"
+            } else {
+                val actual = res.getOrThrow()
+                val expected = lastUpdateResult?.sha256.orEmpty()
+                if (expected.isBlank()) {
+                    lastApkVerifyOk = null
+                    lastApkVerifyText = "Computed APK SHA-256 (tap Check Updates once CI publishes a manifest hash to compare):\n$actual"
+                } else if (GitHubPagesClient.verifyApkHash(expected, actual)) {
+                    lastApkVerifyOk = true
+                    lastApkVerifyText = "SHA-256 VERIFIED — APK matches GitHub Pages manifest exactly.\n${actual.take(24)}...${actual.takeLast(12)}"
+                } else {
+                    lastApkVerifyOk = false
+                    lastApkVerifyText = "SHA-256 MISMATCH — do NOT install this file!\nExpected: ${expected.take(18)}...\nActual:   ${actual.take(18)}..."
+                }
+            }
+            if (!isFinishing && !isDestroyed) renderActiveTab()
         }
     }
 
