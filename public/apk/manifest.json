@@ -1,9 +1,9 @@
 {
-  "versionCode": 2,
-  "versionName": "1.0.1",
+  "versionCode": 12,
+  "versionName": "1.0.12",
   "minAndroidApi": 28,
-  "publishedAt": "2026-12-25",
+  "publishedAt": "2026-12-26",
   "apkUrl": "https://github.com/TRIPPLEAISYSYTEMS/JOKER/releases/latest",
-  "sha256": "",
+  "sha256": "bf2d62db30d33901b844ce739bd7c8d92e83aec4544dbbaf7c81780d9fea50a8",
   "notes": "Consistent APK signing across builds, auto-incrementing version codes, ornate rune card-deck screensaver with J/Q/K portraits and standout Ace of Spades, and 10s default idle timer."
 }
